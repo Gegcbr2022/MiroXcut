@@ -24,14 +24,16 @@ body {
 }
 
 .app {
-  gap: 4px;
-  padding: 0 4px 4px;
+  gap: 1px;
+  padding: 0;
+  background: var(--ln);
 }
 
 .pnl {
   min-width: 0;
   background: var(--pn);
-  border-radius: 6px;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 
@@ -41,7 +43,14 @@ body {
   border-radius: 0;
 }
 
+.left {
+  container-type: inline-size;
+}
+
 .brand {
+  flex: none;
+  padding-inline-end: 10px;
+  border-inline-end: 1px solid var(--ln);
   font-weight: 650;
   letter-spacing: -.015em;
 }
@@ -81,12 +90,21 @@ button:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
+#saved {
+  flex: none;
+  white-space: nowrap;
+}
+
 #exp,
 .acc {
   background: var(--ac);
   border: 1px solid transparent;
   color: var(--editor-accent-ink);
   box-shadow: none;
+}
+
+.top #exp {
+  border-radius: 5px;
 }
 
 #exp:hover:not(:disabled),
@@ -121,21 +139,38 @@ input[type="checkbox"] {
   outline-offset: 1px;
 }
 
+.tabs {
+  gap: 0;
+  padding: 0 4px;
+}
+
 .tabs button {
-  border-radius: 5px;
+  flex: 1 0 auto;
+  flex-direction: row;
+  border: 0;
+  border-radius: 0;
+  min-height: 40px;
+  padding: 0 5px;
+  letter-spacing: normal;
   font-weight: 600;
+}
+
+.tabs button svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 .tabs button.on,
 .tabs button.on:hover {
   color: var(--ink);
-  background: var(--pn2);
+  background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
 
 .tabs button.on::after {
-  inset: auto 7px 0;
+  inset: auto 4px 0;
   height: 2px;
   background: var(--ac);
   box-shadow: none;
@@ -171,7 +206,33 @@ input[type="checkbox"] {
   min-width: 0;
 }
 
+.lbody {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.lbody:has(.cats[hidden]) {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.cats {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  border-inline-end: 0;
+  border-bottom: 1px solid var(--ln);
+}
+
+.cats button {
+  width: auto;
+  min-height: 28px;
+  margin: 0;
+  padding-inline: 8px;
+}
+
 .grid {
+  padding: 8px;
+  gap: 8px;
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -183,12 +244,20 @@ input[type="checkbox"] {
 }
 
 .app .imp {
-  min-height: 76px;
-  padding: 8px 6px;
+  align-items: flex-start;
+  min-height: 52px;
+  gap: 2px;
+  padding: 6px 8px;
   border-color: var(--editor-edge);
   background: var(--editor-field);
   font-weight: 650;
-  text-align: center;
+  text-align: start;
+}
+
+.app .imp > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .app .imp:hover {
@@ -265,15 +334,28 @@ input[type="checkbox"] {
 }
 
 /* Keep transport controls centered as status text and the aspect menu change. */
+.player {
+  grid-template-rows: minmax(0, 1fr) 42px;
+}
+
 .stage {
   background: #111110;
   border-radius: 0;
+  padding: 8px;
 }
 
-.phd > :first-child {
-  flex: none;
-  margin-inline-end: 8px;
-  font-weight: 600;
+#pvh {
+  position: absolute;
+  inset: auto auto 8px 8px;
+  max-width: calc(100% - 16px);
+  padding: 3px 6px;
+  background: var(--editor-field);
+  color: var(--ink);
+  pointer-events: none;
+}
+
+#pvh:empty {
+  display: none;
 }
 
 #pvh,
@@ -292,7 +374,7 @@ input[type="checkbox"] {
 #play {
   background: var(--pn3);
   border: 1px solid var(--editor-edge);
-  border-radius: 50%;
+  border-radius: 5px;
   color: var(--ink);
   box-shadow: none;
 }
@@ -349,6 +431,10 @@ input[type="checkbox"] {
 .lrow .lane,
 .trow .lane {
   border-bottom-color: var(--ln);
+}
+
+.tl .nrow:not(.tgt) {
+  height: 10px;
 }
 
 .rul i,
@@ -532,6 +618,81 @@ input[type="checkbox"] {
   overflow: visible;
 }
 
+.mcard .pgrid {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+
+.mcard .pnew {
+  align-self: flex-start;
+  min-height: 32px;
+  margin-bottom: 8px;
+  border: 1px solid var(--editor-edge);
+  background: var(--pn2);
+}
+
+.mcard .pcard {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px;
+  border: 0;
+  border-top: 1px solid var(--ln);
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.mcard .pcard:hover {
+  background: var(--pn2);
+}
+
+.mcard .pcard.cur {
+  box-shadow: inset 2px 0 var(--ac);
+}
+
+.pcard .pth {
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.pcard .pinfo,
+.pcard .pact {
+  padding: 0;
+}
+
+.pcard .pinfo .pn {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pcard .pinfo .pn:hover {
+  color: var(--ac);
+}
+
+@media (max-width: 560px) {
+  .mcard .pcard {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .pcard .pact {
+    grid-column: 2;
+  }
+}
+
 .cmenu button:hover:not(:disabled) {
   background: var(--pn3);
 }
@@ -560,11 +721,44 @@ input[type="checkbox"] {
   border-radius: 5px;
 }
 
+@media (min-width: 820px) {
+  .app {
+    grid-template-rows: 44px minmax(0, 1fr) clamp(170px, 34dvh, 320px);
+  }
+}
+
+@media (min-width: 1121px) {
+  .app {
+    grid-template-columns: clamp(258px, 22vw, 350px) minmax(0, 1fr) clamp(230px, 21vw, 330px);
+  }
+
+  .top .tb {
+    padding-inline: 7px;
+  }
+
+  @container (max-width: 318px) {
+    .tabs button svg {
+      display: none;
+    }
+  }
+}
+
+@media (min-width: 820px) and (max-width: 1120px) {
+  .tabs button {
+    padding-inline: 2px;
+    min-height: 29px;
+  }
+}
+
 * {
   scrollbar-color: var(--editor-edge) transparent;
 }
 
 @media (pointer: coarse) {
+  .player {
+    grid-template-rows: minmax(0, 1fr) 48px;
+  }
+
   .tabs button,
   .cats button,
   .itabs button,
@@ -580,6 +774,12 @@ input[type="checkbox"] {
   .tbar .ib {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) and (min-width: 820px) {
+  .app {
+    grid-template-rows: 52px minmax(0, 1fr) clamp(170px, 34dvh, 320px);
   }
 }
 

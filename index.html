@@ -11,10 +11,10 @@
     <span class="brand"><i></i><span>Miro<b>X</b>cut</span></span>
     <button class="tb" id="bProj" title="Все проекты"></button>
     <button class="tb" id="bNew" title="Создать новый проект"></button>
-    <button class="tb" id="bKeys" title="Горячие клавиши — назначить свои"></button>
+    <button class="tb" id="bKeys" title="Горячие клавиши" aria-label="Горячие клавиши"></button>
     <button class="tb" id="bOpen" title="Импорт видео, фото и музыки"></button>
-    <button class="tb" id="bSaveP" title="Сохранить проект в файл (для резервной копии или другого компьютера)"></button>
-    <button class="tb" id="bLoadP" title="Открыть проект из файла"></button>
+    <button class="tb" id="bSaveP" title="Сохранить проект в файл" aria-label="Сохранить проект в файл"></button>
+    <button class="tb" id="bLoadP" title="Открыть проект из файла" aria-label="Открыть проект из файла"></button>
     <input type="text" id="pname" value="Проект 1" aria-label="Название проекта" maxlength="60">
     <span id="saved">Сохранено</span>
     <button class="acc" id="exp">Экспорт</button>
@@ -22,10 +22,9 @@
     <input type="file" id="pfile" accept=".json,application/json" hidden>
     <input type="file" id="sfile" accept=".setting,.txt" hidden>
   </header>
-  <section class="pnl left"><nav class="tabs" id="tabs"></nav><div class="lbody"><nav class="cats" id="cats"></nav><div class="grid" id="grid"></div></div></section>
-  <section class="pnl player">
-    <div class="phd"><span>Плеер</span><span class="sp"></span><span id="pvh"></span></div>
-    <div class="stage" id="stage"><canvas id="cv"></canvas><div class="drop">Отпусти файлы, чтобы импортировать</div></div>
+  <section class="pnl left" aria-label="Библиотека"><nav class="tabs" id="tabs" aria-label="Раздел библиотеки"></nav><div class="lbody"><nav class="cats" id="cats" aria-label="Категория"></nav><div class="grid" id="grid"></div></div></section>
+  <section class="pnl player" aria-label="Предпросмотр">
+    <div class="stage" id="stage"><canvas id="cv"></canvas><span id="pvh"></span><div class="drop">Отпусти файлы, чтобы импортировать</div></div>
     <div class="pbar"><span id="tc"></span><button id="play" aria-label="Играть"></button>
       <div class="pbr"><select id="asp" aria-label="Формат кадра"></select><button class="ib" id="fs" title="Во весь экран"></button></div></div>
   </section>
@@ -35,8 +34,8 @@
     <div class="tl" id="tl"><div id="tlin"></div></div>
   </section>
 </div>
-<div class="modal" id="modal" hidden><div class="mcard"><h2 id="mh"></h2><div id="mb"></div><div class="acts" id="ma"></div></div></div>
-<div id="toast"></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mh" hidden><div class="mcard"><h2 id="mh" tabindex="-1"></h2><div id="mb"></div><div class="acts" id="ma"></div></div></div>
+<div id="toast" role="status"></div>
 <script src="js/tauri-bridge.js"></script>
 <script src="js/atlas.js"></script>
 <script src="js/effects.js"></script>
