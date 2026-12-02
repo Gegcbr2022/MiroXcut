@@ -1,0 +1,590 @@
+/* Timeline, panels, and dialogs. Loaded after the shared component styles. */
+:root {
+  --bg: #151514;
+  --pn: #20201e;
+  --pn2: #292824;
+  --pn3: #34322e;
+  --ln: #3b3933;
+  --ink: #f1eee6;
+  --mu: #aaa69b;
+  --ac: #e8ae68;
+  --acd: #3f3020;
+  --grad: var(--ac);
+  --editor-field: #1a1a18;
+  --editor-edge: #555148;
+  --editor-accent-hover: #f2bd7c;
+  --editor-accent-ink: #25180b;
+  --editor-signal: #70b9ac;
+  --editor-overlay-shadow: 0 12px 38px rgb(0 0 0 / .42);
+}
+
+body {
+  background: var(--bg);
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+}
+
+.app {
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+
+.pnl {
+  min-width: 0;
+  background: var(--pn);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.top {
+  margin: 0;
+  border-inline: 0;
+  border-radius: 0;
+}
+
+.brand {
+  font-weight: 650;
+  letter-spacing: -.015em;
+}
+
+.brand b {
+  background: none;
+  color: var(--ac);
+}
+
+.brand i::before,
+.brand i::after {
+  box-shadow: none;
+}
+
+.brand i::after {
+  background: var(--ink) !important;
+}
+
+.app button,
+.mcard button,
+.cmenu button,
+.ai-dialog button {
+  border-radius: 5px;
+  transition: background-color .12s, border-color .12s, color .12s;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--editor-edge);
+}
+
+.top .tb:hover {
+  border-color: transparent;
+}
+
+#pname {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+#exp,
+.acc {
+  background: var(--ac);
+  border: 1px solid transparent;
+  color: var(--editor-accent-ink);
+  box-shadow: none;
+}
+
+#exp:hover:not(:disabled),
+.acc:hover:not(:disabled) {
+  background: var(--editor-accent-hover);
+  border-color: transparent;
+  filter: none;
+  box-shadow: none;
+}
+
+select,
+input[type="text"],
+input[type="number"],
+input[type="color"],
+.ai-form textarea {
+  min-width: 0;
+  background: var(--editor-field);
+  border-radius: 5px;
+}
+
+:is(select, input[type="text"], input[type="number"], .ai-form textarea):hover {
+  border-color: var(--editor-edge);
+}
+
+input[type="range"],
+input[type="checkbox"] {
+  accent-color: var(--ac);
+}
+
+:is(.app, .mcard, .cmenu, .ai-dialog) :is(button, select, input, textarea, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+.tabs button {
+  border-radius: 5px;
+  font-weight: 600;
+}
+
+.tabs button.on,
+.tabs button.on:hover {
+  color: var(--ink);
+  background: var(--pn2);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.tabs button.on::after {
+  inset: auto 7px 0;
+  height: 2px;
+  background: var(--ac);
+  box-shadow: none;
+}
+
+.tabs button:hover svg,
+.card:hover,
+.card:hover .fxi,
+.card:hover .ai {
+  transform: none;
+}
+
+.cats button.on,
+.itabs button.on,
+.seg button.on,
+.chips button.on {
+  color: var(--ink);
+  background: var(--pn3);
+  border-color: var(--editor-edge);
+}
+
+.cats button.on {
+  box-shadow: inset 2px 0 var(--ac);
+}
+
+.itabs button.on {
+  border-bottom-color: var(--ac);
+}
+
+.lbody,
+.grid,
+.grid > * {
+  min-width: 0;
+}
+
+.grid {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.grid > .blk:has(> .imp) {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.app .imp {
+  min-height: 76px;
+  padding: 8px 6px;
+  border-color: var(--editor-edge);
+  background: var(--editor-field);
+  font-weight: 650;
+  text-align: center;
+}
+
+.app .imp:hover {
+  background: var(--pn2);
+  border-color: var(--ac);
+}
+
+.imp,
+.imp small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.imp small {
+  max-width: 100%;
+  line-height: 1.35;
+}
+
+.card,
+.card .art,
+.card canvas,
+.card .th,
+.card .th::after {
+  border-radius: 5px;
+}
+
+.card:is(:hover, .on),
+.card:is(:hover, .on) :is(canvas, .art) {
+  box-shadow: none;
+}
+
+.card :is(canvas, .art) {
+  border-color: var(--ln);
+}
+
+.card:is(:hover, .on) :is(canvas, .art) {
+  border-color: var(--ac);
+}
+
+.card span {
+  color: var(--ink);
+}
+
+.card:hover b,
+.card.on b {
+  border-radius: 4px;
+  color: var(--editor-accent-ink);
+  box-shadow: none;
+}
+
+.blk,
+.sec {
+  border-radius: 5px;
+}
+
+.blk {
+  background: var(--pn2);
+  border-color: var(--ln);
+}
+
+.sec {
+  border-radius: 0;
+}
+
+.rh,
+.itabs {
+  background: var(--pn);
+}
+
+.blk h4,
+.sec h4 {
+  color: var(--ink);
+  letter-spacing: 0;
+}
+
+/* Keep transport controls centered as status text and the aspect menu change. */
+.stage {
+  background: #111110;
+  border-radius: 0;
+}
+
+.phd > :first-child {
+  flex: none;
+  margin-inline-end: 8px;
+  font-weight: 600;
+}
+
+#pvh,
+#tc {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pbar {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 4px;
+}
+
+#play {
+  background: var(--pn3);
+  border: 1px solid var(--editor-edge);
+  border-radius: 50%;
+  color: var(--ink);
+  box-shadow: none;
+}
+
+#play:hover {
+  background: var(--editor-edge);
+  filter: none;
+}
+
+#tc b {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.pbr {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pbr #asp {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.pbr #fs {
+  flex: none;
+}
+
+/* Use color to convey clip types, selection, and the current time. */
+#tl,
+.tl {
+  background: var(--editor-field);
+}
+
+.hd,
+.rul {
+  background: var(--pn);
+  border-color: var(--ln);
+}
+
+.hd button {
+  opacity: 1;
+}
+
+.hd small,
+.rul i b,
+.rul i.mj b {
+  color: var(--mu);
+}
+
+.rul .lane,
+.lrow .lane,
+.trow .lane {
+  border-bottom-color: var(--ln);
+}
+
+.rul i,
+.rul i.fr {
+  border-left-color: var(--editor-edge);
+}
+
+.rul i.mj {
+  border-left-color: var(--mu);
+}
+
+.lrow .bar {
+  background: color-mix(in srgb, var(--c) 32%, var(--pn));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 58%, transparent);
+}
+
+.lrow .bar span {
+  display: block;
+  padding-inline-end: 7px;
+  color: var(--ink);
+  line-height: normal;
+  position: absolute;
+  inset: 50% 0 auto;
+  transform: translateY(-50%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  mask-image: none;
+}
+
+.lrow .bar span svg {
+  margin-inline-end: 5px;
+  vertical-align: -2px;
+}
+
+.lrow .bar:has(> u) span {
+  padding-inline-end: calc(4ch + 15px);
+}
+
+.lrow .bar u,
+.cl .cn u {
+  color: var(--mu);
+}
+
+.lrow .bar.sel,
+.cl.sel {
+  border-color: var(--ac);
+  box-shadow: none;
+}
+
+.lrow .bar.sel::before,
+.lrow .bar.sel::after {
+  background-color: var(--ac);
+}
+
+.cl:not(.k-image, .k-audio, .miss) {
+  background: #354444;
+}
+
+.cl.k-image:not(.miss) {
+  background: #494255;
+}
+
+.cl.k-audio:not(.miss) {
+  background: #253d38;
+}
+
+.cl .cn {
+  display: block;
+  background: rgb(20 20 18 / .91);
+  backdrop-filter: none;
+}
+
+.cl .cn u {
+  margin-inline-start: 6px;
+}
+
+.mkr,
+.mkr:hover {
+  background: var(--editor-signal);
+  box-shadow: 0 0 0 1px var(--editor-field);
+}
+
+.mline {
+  background: var(--editor-signal);
+}
+
+#snapl {
+  background: var(--editor-signal) !important;
+}
+
+.lrow.tgt .lane,
+.lnew.tgt .lane {
+  background: var(--acd);
+}
+
+#ph,
+#ph::before {
+  background: var(--ac);
+  box-shadow: none;
+}
+
+#ph .phl {
+  background: var(--ac);
+  color: var(--editor-accent-ink);
+}
+
+#pcb i.ok,
+.pcm i {
+  background: var(--editor-signal);
+  box-shadow: none;
+}
+
+#pcb i.part,
+#pcb i.old {
+  background: var(--ac);
+}
+
+/* Keep the modal heading and actions visible while its content scrolls. */
+.modal,
+.ai-dialog::backdrop {
+  background: rgb(13 13 12 / .72);
+}
+
+.mcard,
+.ai-dialog,
+.cmenu,
+#toast {
+  border-color: var(--editor-edge);
+  border-radius: 8px;
+  box-shadow: var(--editor-overlay-shadow);
+}
+
+.mcard {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.mcard #mh {
+  margin: 0;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--ln);
+  font-size: 17px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.mcard #mb {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.mcard #ma {
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ln);
+}
+
+.mcard #ma:empty {
+  display: none;
+}
+
+.mcard #ma button {
+  max-width: 100%;
+  padding-block: 4px;
+  white-space: normal;
+}
+
+.mcard video {
+  max-height: 42dvh;
+}
+
+.mcard .klist {
+  max-height: none;
+  overflow: visible;
+}
+
+.cmenu button:hover:not(:disabled) {
+  background: var(--pn3);
+}
+
+.ai-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--pn);
+}
+
+.ai-submit,
+.ai-submit:hover:not(:disabled) {
+  color: var(--editor-accent-ink);
+  background: var(--ac);
+}
+
+.ai-submit:hover:not(:disabled) {
+  background: var(--editor-accent-hover);
+  border-color: transparent;
+}
+
+.ai-result pre,
+.ai-form textarea {
+  background: var(--editor-field);
+  border-radius: 5px;
+}
+
+* {
+  scrollbar-color: var(--editor-edge) transparent;
+}
+
+@media (pointer: coarse) {
+  .tabs button,
+  .cats button,
+  .itabs button,
+  .pbr #asp,
+  .mcard #ma button {
+    min-height: 44px;
+  }
+
+  .tlw {
+    grid-template-rows: 48px minmax(0, 1fr);
+  }
+
+  .tbar .ib {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.app, .mcard, .cmenu, .ai-dialog) :is(button, .card, .card canvas, .card .art, svg) {
+    transition: none;
+  }
+}
