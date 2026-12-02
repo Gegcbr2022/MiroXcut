@@ -20,7 +20,6 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .register_asynchronous_uri_scheme_protocol("miroframes", native_export::handle_frame_request)
         .manage(ai::AiState::default())
         .manage(output::OutputState::default())
         .manage(native_export::NativeExportState::default())
@@ -60,6 +59,7 @@ fn main() {
             native_export::native_export_begin,
             native_export::native_export_audio,
             native_export::native_export_start_video,
+            native_export::native_export_frame_channel,
             native_export::native_export_frame,
             native_export::native_export_finish,
             native_export::native_export_cancel,

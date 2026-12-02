@@ -1,16 +1,22 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use tauri::http::{self, header, Method, StatusCode};
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Emitter, Manager, Runtime, UriSchemeContext, UriSchemeResponder, Url};
+use tauri::{AppHandle, Emitter, Manager, Url};
 use tempfile::{Builder, TempDir, TempPath};
 
 const MAX_FRAME_BYTES: usize = 3840 * 2160 * 4;
@@ -18,7 +24,6 @@ const MAX_AUDIO_BYTES: usize = 4 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 48_000;
 const ENCODER_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const CANCELLED: &str = "Экспорт отменён";
-static NEXT_FRAME_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -310,7 +315,7 @@ struct Job {
     child: Mutex<Option<Child>>,
     cancelled: AtomicBool,
     frame_stream_open: AtomicBool,
-    frame_stream_id: u64,
+    frame_channel: Mutex<Option<FrameChannel>>,
     staging: TempDir,
 }
 
@@ -445,7 +450,7 @@ impl Job {
             child: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             frame_stream_open: AtomicBool::new(false),
-            frame_stream_id: NEXT_FRAME_STREAM_ID.fetch_add(1, Ordering::Relaxed),
+            frame_channel: Mutex::new(None),
             staging,
         })
     }
@@ -612,7 +617,7 @@ impl Job {
     }
 
     fn close_input(&self) -> Result<(), String> {
-        self.frame_stream_open.store(false, Ordering::Release);
+        self.close_frame_channel();
         let mut video = guard(&self.video)?;
         let frames = video.frames;
         video.pipe.take();
@@ -624,6 +629,13 @@ impl Job {
 
     fn accepts_frames(&self) -> bool {
         self.frame_stream_open.load(Ordering::Acquire) && !self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn close_frame_channel(&self) {
+        self.frame_stream_open.store(false, Ordering::Release);
+        if let Ok(mut channel) = self.frame_channel.lock() {
+            channel.take();
+        }
     }
 
     fn wait_encoder(&self) -> Result<(), String> {
@@ -667,6 +679,7 @@ impl Job {
     }
 
     fn stop_child(&self) {
+        self.close_frame_channel();
         let child = self.child.lock().ok().and_then(|mut child| child.take());
         if let Some(mut child) = child {
             let _ = child.kill();
@@ -956,20 +969,52 @@ fn is_frame_origin_allowed(origin: &str, dev_url: Option<&Url>) -> bool {
     })
 }
 
-fn frame_id(query: Option<&str>) -> Option<u64> {
-    let id = query?.strip_prefix("job=")?;
-    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    id.parse().ok()
+struct FrameChannel {
+    url: String,
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
-fn respond_frame(
-    responder: UriSchemeResponder,
-    status: StatusCode,
-    origin: Option<&str>,
-    body: &str,
-) {
+impl Drop for FrameChannel {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+
+struct FrameEndpoint {
+    host: String,
+    token: String,
+    dev_url: Option<Url>,
+    job: Weak<Job>,
+    writer: Arc<tokio::sync::Semaphore>,
+}
+
+type FrameResponse = http::Response<Full<Bytes>>;
+
+fn new_frame_token() -> Result<String, String> {
+    let mut entropy = [0u8; 16];
+    getrandom::fill(&mut entropy).map_err(export_error)?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut token = String::with_capacity(32);
+    for byte in entropy {
+        token.push(HEX[(byte >> 4) as usize] as char);
+        token.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Ok(token)
+}
+
+fn is_frame_token(query: Option<&str>, token: &str) -> bool {
+    let Some(supplied) = query.and_then(|query| query.strip_prefix("token=")) else {
+        return false;
+    };
+    supplied.len() == token.len()
+        && supplied
+            .bytes()
+            .zip(token.bytes())
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+fn frame_reply(status: StatusCode, origin: Option<&str>, body: &str) -> FrameResponse {
     let mut response = http::Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -977,7 +1022,10 @@ fn respond_frame(
     if let Some(origin) = origin {
         response = response
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-            .header(header::VARY, "Origin");
+            .header(
+                header::VARY,
+                "Origin, Access-Control-Request-Private-Network",
+            );
     }
     if status == StatusCode::NO_CONTENT || status == StatusCode::METHOD_NOT_ALLOWED {
         response = response
@@ -986,145 +1034,198 @@ fn respond_frame(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
                 "GET, HEAD, POST, OPTIONS",
             )
-            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Content-Type");
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Content-Type")
+            .header("Access-Control-Allow-Private-Network", "true");
     }
-    responder.respond(
-        response
-            .body(body.as_bytes().to_vec())
-            .expect("valid frame protocol response"),
-    );
+    response
+        .body(Full::new(Bytes::copy_from_slice(body.as_bytes())))
+        .expect("valid local frame response")
 }
 
-pub(crate) fn handle_frame_request<R: Runtime>(
-    context: UriSchemeContext<'_, R>,
-    request: http::Request<Vec<u8>>,
-    responder: UriSchemeResponder,
-) {
-    let denied = || "Доступ к потоку кадров разрешён только редактору";
-    if context.webview_label() != "main" {
-        respond_frame(responder, StatusCode::FORBIDDEN, None, denied());
-        return;
+async fn read_frame_body(mut body: Incoming, expected: usize) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(expected)
+        .map_err(|_| "Не хватает памяти для приёма кадра")?;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| "Передача кадра прервалась")?;
+        if let Ok(data) = frame.into_data() {
+            if data.len() > expected - bytes.len() {
+                return Err("Размер кадра превышает разрешение экспорта");
+            }
+            bytes.extend_from_slice(&data);
+        }
     }
-    let app = context.app_handle();
-    let origin = request
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|origin| origin.to_str().ok());
-    let Some(origin) = origin
-        .filter(|origin| is_frame_origin_allowed(origin, app.config().build.dev_url.as_ref()))
-    else {
-        respond_frame(responder, StatusCode::FORBIDDEN, None, denied());
-        return;
-    };
-    if request.uri().path() != "/frame" {
-        respond_frame(
-            responder,
-            StatusCode::NOT_FOUND,
-            Some(origin),
-            "Неизвестный маршрут кадров",
-        );
-        return;
+    if bytes.len() != expected {
+        return Err("Передан неполный кадр");
     }
-    let method = request.method();
-    let query = request.uri().query();
-    if method == Method::OPTIONS {
-        if query.is_none() || frame_id(query).is_some() {
-            respond_frame(responder, StatusCode::NO_CONTENT, Some(origin), "");
-        } else {
-            respond_frame(
-                responder,
-                StatusCode::BAD_REQUEST,
-                Some(origin),
-                "Неверный номер экспорта",
+    Ok(bytes)
+}
+
+impl FrameEndpoint {
+    async fn handle(&self, request: http::Request<Incoming>) -> FrameResponse {
+        if request
+            .headers()
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok())
+            != Some(&self.host)
+            || request.uri().path() != "/frame"
+            || !is_frame_token(request.uri().query(), &self.token)
+        {
+            return frame_reply(
+                StatusCode::FORBIDDEN,
+                None,
+                "Неизвестный адрес потока кадров",
             );
         }
-        return;
-    }
-    if method != Method::GET && method != Method::HEAD && method != Method::POST {
-        respond_frame(
-            responder,
-            StatusCode::METHOD_NOT_ALLOWED,
-            Some(origin),
-            "Метод запроса не поддерживается",
-        );
-        return;
-    }
-    let Some(job) = app
-        .try_state::<NativeExportState>()
-        .and_then(|state| state.job().ok())
-        .filter(|job| job.accepts_frames())
-    else {
-        respond_frame(
-            responder,
-            StatusCode::CONFLICT,
-            Some(origin),
-            "Поток кадров для экспорта не открыт",
-        );
-        return;
-    };
-    if method == Method::GET || method == Method::HEAD {
-        if query.is_some() {
-            respond_frame(
-                responder,
-                StatusCode::BAD_REQUEST,
-                Some(origin),
-                "Неверный маршрут кадров",
+        let origin = request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .filter(|origin| is_frame_origin_allowed(origin, self.dev_url.as_ref()));
+        let Some(origin) = origin else {
+            return frame_reply(
+                StatusCode::FORBIDDEN,
+                None,
+                "Доступ к потоку кадров разрешён только редактору",
             );
-        } else if method == Method::GET {
-            respond_frame(
-                responder,
-                StatusCode::OK,
-                Some(origin),
-                &format!("miroframes-v1:{}", job.frame_stream_id),
-            );
-        } else {
-            respond_frame(responder, StatusCode::OK, Some(origin), "");
-        }
-        return;
-    }
-    let Some(id) = frame_id(query) else {
-        respond_frame(
-            responder,
-            StatusCode::BAD_REQUEST,
-            Some(origin),
-            "Не указан номер экспорта",
-        );
-        return;
-    };
-    if id != job.frame_stream_id {
-        respond_frame(
-            responder,
-            StatusCode::CONFLICT,
-            Some(origin),
-            "Поток кадров относится к предыдущему экспорту",
-        );
-        return;
-    }
-    if request.body().len() != job.config.frame_bytes {
-        respond_frame(
-            responder,
-            StatusCode::BAD_REQUEST,
-            Some(origin),
-            "Размер кадра не совпадает с разрешением экспорта",
-        );
-        return;
-    }
-    let origin = origin.to_owned();
-    let bytes = request.into_body();
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = job.write_frame(&bytes);
-        match result {
-            Ok(()) => respond_frame(responder, StatusCode::NO_CONTENT, Some(&origin), ""),
-            Err(error) => {
-                let status = if job.accepts_frames() {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                } else {
-                    StatusCode::CONFLICT
-                };
-                respond_frame(responder, status, Some(&origin), &error);
+        };
+        let origin = origin.to_owned();
+        let reply = |status, body| frame_reply(status, Some(&origin), body);
+        let expected = match self.job.upgrade().filter(|job| job.accepts_frames()) {
+            Some(job) => job.config.frame_bytes,
+            None => return reply(StatusCode::CONFLICT, "Поток кадров для экспорта закрыт"),
+        };
+        match *request.method() {
+            Method::OPTIONS => return reply(StatusCode::NO_CONTENT, ""),
+            Method::HEAD => return reply(StatusCode::OK, ""),
+            Method::GET => return reply(StatusCode::OK, "miroframes-v1"),
+            Method::POST => {}
+            _ => {
+                return reply(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Метод запроса не поддерживается",
+                )
             }
         }
+        if request.body().size_hint().exact() != Some(expected as u64) {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                "Размер кадра не совпадает с разрешением экспорта",
+            );
+        }
+        let Ok(permit) = self.writer.clone().try_acquire_owned() else {
+            return reply(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Предыдущий кадр ещё записывается",
+            );
+        };
+        let bytes = match tokio::time::timeout(
+            Duration::from_secs(8),
+            read_frame_body(request.into_body(), expected),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(error)) => return reply(StatusCode::BAD_REQUEST, error),
+            Err(_) => return reply(StatusCode::REQUEST_TIMEOUT, "Истекло время ожидания кадра"),
+        };
+        let Some(job) = self.job.upgrade().filter(|job| job.accepts_frames()) else {
+            return reply(StatusCode::CONFLICT, "Поток кадров для экспорта закрыт");
+        };
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            job.write_frame(&bytes)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => reply(StatusCode::NO_CONTENT, ""),
+            Ok(Err(error)) => reply(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            Err(_) => reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Не удалось записать кадр",
+            ),
+        }
+    }
+}
+
+async fn serve_frame_channel(
+    listener: tokio::net::TcpListener,
+    endpoint: Arc<FrameEndpoint>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            accept = listener.accept() => {
+                let Ok((stream, address)) = accept else { break };
+                if !address.ip().is_loopback() { continue; }
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
+                let endpoint = endpoint.clone();
+                connections.spawn(async move {
+                    let _permit = permit;
+                    let mut connection = http1::Builder::new();
+                    connection.timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(4))
+                        .max_headers(32).max_buf_size(32 * 1024);
+                    let service = service_fn(move |request| {
+                        let endpoint = endpoint.clone();
+                        async move { Ok::<_, std::convert::Infallible>(endpoint.handle(request).await) }
+                    });
+                    let _ = connection.serve_connection(TokioIo::new(stream), service).await;
+                });
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+    // Dropping the JoinSet interrupts any incomplete request bodies on cancellation.
+}
+
+#[tauri::command]
+pub async fn native_export_frame_channel(app: AppHandle) -> Result<Option<String>, String> {
+    // The raw local HTTP transport avoids WebView2/COM copying. Until tested on
+    // other WebViews, their existing IPC path remains the default.
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let job = app.state::<NativeExportState>().job()?;
+    let mut channel = guard(&job.frame_channel)?;
+    if !job.accepts_frames() {
+        return Ok(None);
+    }
+    if let Some(channel) = channel.as_ref() {
+        return Ok(Some(channel.url.clone()));
+    }
+    let listener = (|| -> io::Result<tokio::net::TcpListener> {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(socket)
+    })();
+    let Ok(listener) = listener else {
+        return Ok(None);
+    };
+    let host = listener.local_addr().map_err(export_error)?.to_string();
+    let token = new_frame_token()?;
+    let url = format!("http://{host}/frame?token={token}");
+    if !job.accepts_frames() {
+        return Ok(None);
+    }
+    let endpoint = Arc::new(FrameEndpoint {
+        host,
+        token,
+        dev_url: app.config().build.dev_url.clone(),
+        job: Arc::downgrade(&job),
+        writer: Arc::new(tokio::sync::Semaphore::new(1)),
     });
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tauri::async_runtime::spawn(serve_frame_channel(listener, endpoint, stopped));
+    *channel = Some(FrameChannel {
+        url: url.clone(),
+        stop,
+    });
+    Ok(Some(url))
 }
 
 #[derive(Serialize)]
@@ -1253,7 +1354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binary_frame_endpoint_restricts_origins_and_job_queries() {
+    fn binary_frame_endpoint_restricts_origins_and_tokens() {
         assert!(is_frame_origin_allowed("http://tauri.localhost", None));
         assert!(is_frame_origin_allowed("tauri://localhost", None));
         assert!(!is_frame_origin_allowed(
@@ -1275,28 +1376,95 @@ mod tests {
             "https://example.org",
             Some(&external)
         ));
-        assert_eq!(frame_id(Some("job=42")), Some(42));
-        assert_eq!(frame_id(Some("job=42&job=43")), None);
-        assert_eq!(frame_id(Some("job=%34%32")), None);
-        assert_eq!(frame_id(None), None);
+        let first = new_frame_token().unwrap();
+        let second = new_frame_token().unwrap();
+        assert_eq!(first.len(), 32);
+        assert_ne!(first, second);
+        assert!(first
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        assert!(is_frame_token(Some(&format!("token={first}")), &first));
+        assert!(!is_frame_token(Some(&format!("token={second}")), &first));
+        assert!(!is_frame_token(
+            Some(&format!("token={first}&token={second}")),
+            &first
+        ));
+        assert!(!is_frame_token(None, &first));
     }
 
-    #[test]
-    fn new_jobs_cannot_accept_a_previous_jobs_frame_stream_id() {
-        let folder = tempfile::tempdir().unwrap();
-        let job = |name| {
-            Job::new(
-                folder.path().join(name),
-                Config::new("mov", 128, 128, 24.0, 0).unwrap(),
-                false,
-            )
+    #[tokio::test]
+    async fn loopback_response_checks_bounds_and_shuts_down_with_an_incomplete_body() {
+        use tokio::io::AsyncWriteExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config::new("mov", 128, 128, 24.0, 0).unwrap();
+        let job = Arc::new(Job::new(directory.path().join("out.mov"), config, false).unwrap());
+        // This HTTP test does not need an encoder. No valid body is written to it.
+        job.frame_stream_open.store(true, Ordering::Release);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let token = new_frame_token().unwrap();
+        let endpoint = Arc::new(FrameEndpoint {
+            host: address.to_string(),
+            token: token.clone(),
+            dev_url: None,
+            job: Arc::downgrade(&job),
+            writer: Arc::new(tokio::sync::Semaphore::new(1)),
+        });
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(serve_frame_channel(listener, endpoint, stopped));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let url = format!("http://{address}/frame?token={token}");
+        let preflight = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("Origin", "http://tauri.localhost")
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Private-Network", "true")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "http://tauri.localhost"
+        );
+        assert_eq!(
+            preflight.headers()["Access-Control-Allow-Private-Network"],
+            "true"
+        );
+        let wrong_origin = client
+            .post(&url)
+            .header("Origin", "https://example.org")
+            .body(vec![1])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
+        let wrong_length = client
+            .post(&url)
+            .header("Origin", "http://tauri.localhost")
+            .body(vec![1])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_length.status(), StatusCode::BAD_REQUEST);
+
+        let mut incomplete = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!("POST /frame?token={token} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://tauri.localhost\r\nContent-Length: {}\r\n\r\nx", job.config.frame_bytes);
+        incomplete.write_all(request.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.send_replace(true);
+        tokio::time::timeout(Duration::from_millis(500), task)
+            .await
             .unwrap()
-        };
-        let first = job("first.mov");
-        let second = job("second.mov");
-        assert_ne!(first.frame_stream_id, second.frame_stream_id);
-        assert!(!first.accepts_frames());
-        assert!(!second.accepts_frames());
+            .unwrap();
+        drop(incomplete);
     }
 
     #[test]

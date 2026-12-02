@@ -24,20 +24,14 @@
     if (frameChannel !== channel) return result;
 
     // Decide on the transport before the first write. A failed POST must never be retried.
-    const timer = setTimeout(() => channel.controller.abort(), 1500);
     try {
-      const url = convertFileSrc('frame', 'miroframes');
-      const response = await fetch(url, {credentials: 'omit', cache: 'no-store', signal: channel.controller.signal});
-      if (response.ok && response.headers.get('content-type')?.startsWith('text/plain')) {
-        const token = /^miroframes-v1:(\d{1,20})$/.exec((await response.text()).trim());
-        if (token && frameChannel === channel && !channel.controller.signal.aborted) {
-          channel.url = `${url}?job=${encodeURIComponent(token[1])}`;
-        }
+      const url = await invoke('native_export_frame_channel');
+      const endpoint = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/frame\?token=[0-9a-f]{32}$/.exec(url);
+      if (endpoint && endpoint[0] === url && Number(endpoint[1]) <= 65535 && frameChannel === channel) {
+        channel.url = url;
       }
     } catch {
-      // On WebViews without this custom protocol, use the Tauri command instead.
-    } finally {
-      clearTimeout(timer);
+      // If the desktop process cannot open the HTTP channel, use the Tauri command.
     }
     return result;
   }
@@ -46,7 +40,8 @@
     const channel = frameChannel;
     if (!channel?.url) return invoke('native_export_frame', pixels);
     const response = await fetch(channel.url, {
-      method: 'POST', body: pixels, credentials: 'omit', signal: channel.controller.signal,
+      method: 'POST', body: pixels, credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'no-referrer', signal: channel.controller.signal,
     });
     if (!response.ok) {
       throw new Error((await response.text()).trim() || `Не удалось передать кадр (${response.status})`);
