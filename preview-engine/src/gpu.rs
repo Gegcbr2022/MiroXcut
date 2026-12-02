@@ -50,7 +50,7 @@ mod wasm {
         UNIFORMS.with_borrow_mut(|values| {
             values.clear();
             values.resize(count * VALUES, 0.0);
-            for pass in values.chunks_exact_mut(VALUES) {
+            for pass in values.as_chunks_mut::<VALUES>().0 {
                 pass[..DEFAULTS.len()].copy_from_slice(&DEFAULTS);
             }
             values.as_mut_ptr()
@@ -71,7 +71,7 @@ mod wasm {
                 return 0;
             }
             let mut input = 0;
-            for (index, uniforms) in values.chunks_exact(VALUES).enumerate() {
+            for (index, uniforms) in values.as_chunks::<VALUES>().0.iter().enumerate() {
                 let target = pass_target(index, count);
                 if unsafe { draw(index as u32, input, target, uniforms.as_ptr()) } == 0 {
                     return 0;

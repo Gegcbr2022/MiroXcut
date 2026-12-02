@@ -87,16 +87,7 @@ impl Frame {
         unsafe { ctx_reset(OUTPUT) };
     }
 
-    fn glitch(
-        self,
-        time: f64,
-        mix: f64,
-        seed: f64,
-        amount: f64,
-        slices: f64,
-        rate: f64,
-        shift: f64,
-    ) {
+    fn glitch(self, time: f64, mix: f64, seed: f64, [amount, slices, rate, shift]: [f64; 4]) {
         let step = (time * rate).floor();
         let offset = amount * self.scale() * mix * 3.0;
         copy_input(SLICES);
@@ -210,7 +201,7 @@ pub extern "C" fn render_canvas(
             let offset = p0 * frame.scale() * mix;
             frame.rgb_split(INPUT, angle.cos() * offset, angle.sin() * offset);
         }
-        GLITCH => frame.glitch(time, mix, seed, p0, p1, p2, p3),
+        GLITCH => frame.glitch(time, mix, seed, [p0, p1, p2, p3]),
         COLOR => unsafe {
             ctx_reset(OUTPUT);
             set_filter(
