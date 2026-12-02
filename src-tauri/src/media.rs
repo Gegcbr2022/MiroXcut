@@ -23,6 +23,15 @@ fn media_path(path: &Path) -> Option<PathBuf> {
 }
 
 impl MediaRegistry {
+    pub fn authorized_path(&self, path: &str) -> Option<PathBuf> {
+        let requested = Path::new(path);
+        if !requested.is_absolute() {
+            return None;
+        }
+        let path = media_path(requested)?;
+        self.paths.lock().ok()?.contains(&path).then_some(path)
+    }
+
     pub fn load(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let folder = app.path().app_local_data_dir()?;
         fs::create_dir_all(&folder)?;
@@ -79,6 +88,31 @@ impl MediaRegistry {
         temporary.as_file().sync_all()?;
         temporary.persist(&self.manifest)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_checks_the_exact_granted_media_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let allowed = directory.path().join("allowed.wav");
+        let other = directory.path().join("other.wav");
+        fs::write(&allowed, b"fixture").unwrap();
+        fs::write(&other, b"fixture").unwrap();
+        let allowed = dunce::canonicalize(allowed).unwrap();
+        let registry = MediaRegistry {
+            manifest: directory.path().join("media-paths.json"),
+            paths: Mutex::new(BTreeSet::from([allowed.clone()])),
+        };
+        assert_eq!(
+            registry.authorized_path(allowed.to_str().unwrap()),
+            Some(allowed)
+        );
+        assert!(registry.authorized_path(other.to_str().unwrap()).is_none());
+        assert!(registry.authorized_path("allowed.wav").is_none());
     }
 }
 

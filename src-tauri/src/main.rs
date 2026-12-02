@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod audio;
 mod media;
 mod output;
 
@@ -42,6 +43,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             media::open_media,
+            audio::analyze_audio,
             output::choose_output,
             output::open_output,
             output::write_chunk,

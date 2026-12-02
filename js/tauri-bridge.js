@@ -7,7 +7,36 @@
 
   const {invoke, convertFileSrc} = tauri.core;
   const chunkSize = 1024 * 1024;
+  const littleEndian = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
   let saveInProgress = false;
+
+  async function analyzeAudio(path) {
+    const response = await invoke('analyze_audio', {path});
+    const bytes = response instanceof ArrayBuffer ? new Uint8Array(response)
+      : ArrayBuffer.isView(response) ? new Uint8Array(response.buffer, response.byteOffset, response.byteLength)
+      : Array.isArray(response) ? Uint8Array.from(response) : null;
+    if (!bytes || bytes.byteLength < 16) throw new Error('Invalid waveform response');
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const magic = view.getUint32(0);
+    const status = view.getUint32(4, true);
+    const n = view.getUint32(8, true);
+    const mx = view.getFloat32(12, true);
+    if (magic !== 0x4d584131 || bytes.byteLength !== 16 + n * 8) {
+      throw new Error('Invalid waveform response');
+    }
+    if (status === 0 && n === 0 && mx === 0) return false;
+    if (status !== 1 || n === 0 || !Number.isFinite(mx) || mx <= 0) {
+      throw new Error('Invalid waveform response');
+    }
+
+    // Use views of the received buffer on little-endian platforms, avoiding a second copy.
+    const offset = bytes.byteOffset + 16;
+    const values = littleEndian && offset % 4 === 0
+      ? new Float32Array(bytes.buffer, offset, n * 2)
+      : Float32Array.from({length: n * 2}, (_, index) => view.getFloat32(16 + index * 4, true));
+    return {peaks: values.subarray(0, n), fl: values.subarray(n), n, mx};
+  }
 
   async function writeChunks(data) {
     let firstOffset;
@@ -58,6 +87,7 @@
     onMediaDropped: (listener) => tauri.event.listen('miroxcut:media-dropped', ({payload}) => listener(payload)),
     onFileDrag: (listener) => tauri.webview.getCurrentWebview().onDragDropEvent(({payload}) => listener(payload.type)),
     mediaUrl: (path) => convertFileSrc(path),
+    analyzeAudio,
     saveFile,
     showInFolder: (path) => invoke('reveal_output', {path}),
     outPick: ({name, ext}) => invoke('choose_output', {name, ext}),

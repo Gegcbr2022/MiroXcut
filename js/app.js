@@ -234,6 +234,7 @@ async function importIntoProject(items,hint,project){const added=[];let rel=0;
   }
   if (relinked) {
     if (relinked.url.startsWith('blob:')) URL.revokeObjectURL(relinked.url);
+    pendingAudio.delete(relinked);
     delete relinked.abuf;
     Object.assign(relinked, m);
     dropEls(relinked.id);
@@ -274,26 +275,78 @@ async function genThumbs(m){const tok=m._tok=(m._tok||0)+1,th=60,ar=m.w&&m.h?m.w
  if(tok!==m._tok)return;m.thumbs=out;tl();if(tab==='media')drawMediaThumbs()}
 const pendingAudio=new WeakMap();
 let audioQueue=Promise.resolve();
-function analyze(m,file) {
-  if (pendingAudio.has(m)) return pendingAudio.get(m);
+function analyze(m, file) {
+  const pending = pendingAudio.get(m);
+  if (pending && pending.url === m.url && pending.path === m.path) return pending.result;
   if (m.audio !== null) return Promise.resolve(m.audio);
-  const targetUrl = m.url;
-  const next = audioQueue.then(async () => {
-    if (m.url === targetUrl && !m.missing) await analyzeAudio(m, file);
-    return m.audio;
+  const request = {url: m.url, path: m.path};
+  const isCurrent = () => pendingAudio.get(m) === request && !m.missing && m.url === request.url && m.path === request.path;
+  request.result = audioQueue.then(async () => {
+    if (!isCurrent()) return null;
+    const audio = await readAudio(request, file, isCurrent);
+    if (!isCurrent()) return null;
+    m.audio = audio;
+    if (media.includes(m)) {
+      tl();
+      if (!sel || selClip()?.mid === m.id) insp();
+      if (tab === 'media') renderGrid();
+    }
+    return audio;
+  }).finally(() => {
+    if (pendingAudio.get(m) === request) pendingAudio.delete(m);
   });
-  const tracked = next.finally(() => pendingAudio.delete(m));
-  pendingAudio.set(m, tracked);
-  audioQueue = tracked.catch(() => {});
-  return tracked;
+  pendingAudio.set(m, request);
+  audioQueue = request.result.catch(() => {});
+  return request.result;
 }
-async function analyzeAudio(m,file){m.audio=null;const url=m.url;let audio=false;try{const buf=file?await file.arrayBuffer():await(await fetch(url)).arrayBuffer();const Ctx=window.OfflineAudioContext||window.webkitOfflineAudioContext;const ab=await new Ctx(1,1,44100).decodeAudioData(buf);
- const sr=ab.sampleRate,hop=Math.round(sr/100),n=Math.floor(ab.length/hop),d0=ab.getChannelData(0),d1=ab.numberOfChannels>1?ab.getChannelData(1):null;const peaks=new Float32Array(n),bass=new Float32Array(n),full=new Float32Array(n),a=1-Math.exp(-2*Math.PI*160/sr);let lp=0;
- for(let i=0;i<n;i++){let pk=0,eb=0,ef=0;for(let j=i*hop,e2=j+hop;j<e2;j++){const x=d1?(d0[j]+d1[j])*.5:d0[j],ax=x<0?-x:x;if(ax>pk)pk=ax;lp+=a*(x-lp);eb+=lp*lp;ef+=x*x}peaks[i]=pk;bass[i]=Math.sqrt(eb/hop);full[i]=Math.sqrt(ef/hop)}
- const fl=new Float32Array(n);for(let i=2;i<n;i++)fl[i]=Math.max(0,bass[i]-Math.max(bass[i-1],bass[i-2]))+.4*Math.max(0,full[i]-Math.max(full[i-1],full[i-2]));let mx=0;for(const v of peaks)if(v>mx)mx=v;
- audio=mx>.001?{peaks,fl,n,mx}:false}catch(e){}
- if(m.url!==url)return;m.audio=audio;
- if(media.includes(m)){tl();if(!sel||selClip()?.mid===m.id)insp();if(tab==='media')renderGrid()}}
+async function readAudio({url, path}, file, isCurrent) {
+  if (IS_TAURI && path && window.shaker.analyzeAudio) {
+    try { return await window.shaker.analyzeAudio(path); } catch { /* The WebView can decode other codecs. */ }
+  }
+  return isCurrent() ? decodeBrowserAudio(url, file) : null;
+}
+async function decodeBrowserAudio(url, file) {
+  try {
+    const bytes = file ? await file.arrayBuffer() : await (await fetch(url)).arrayBuffer();
+    const Context = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const audio = await new Context(1, 1, 44100).decodeAudioData(bytes);
+    const sr = audio.sampleRate;
+    const hop = Math.round(sr / 100);
+    const n = Math.floor(audio.length / hop);
+    const left = audio.getChannelData(0);
+    const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : null;
+    const peaks = new Float32Array(n);
+    const bass = new Float32Array(n);
+    const full = new Float32Array(n);
+    const fl = new Float32Array(n);
+    const alpha = 1 - Math.exp(-2 * Math.PI * 160 / sr);
+    let low = 0;
+    let mx = 0;
+    for (let i = 0; i < n; i++) {
+      let peak = 0;
+      let bassEnergy = 0;
+      let fullEnergy = 0;
+      for (let j = i * hop, end = j + hop; j < end; j++) {
+        const sample = right ? (left[j] + right[j]) * 0.5 : left[j];
+        peak = Math.max(peak, Math.abs(sample));
+        low += alpha * (sample - low);
+        bassEnergy += low * low;
+        fullEnergy += sample * sample;
+      }
+      peaks[i] = peak;
+      if (peaks[i] > mx) mx = peaks[i];
+      bass[i] = Math.sqrt(bassEnergy / hop);
+      full[i] = Math.sqrt(fullEnergy / hop);
+      if (i >= 2) {
+        fl[i] = Math.max(0, bass[i] - Math.max(bass[i - 1], bass[i - 2]))
+          + 0.4 * Math.max(0, full[i] - Math.max(full[i - 1], full[i - 2]));
+      }
+    }
+    return mx > 0.001 ? {peaks, fl, n, mx} : false;
+  } catch {
+    return false;
+  }
+}
 function pickBeats(au){const{fl,n}=au,Wn=50,mult=2.6-sens/100*1.6,gap=18+Math.round((100-sens)/100*16),ps=new Float64Array(n+1);let mxf=0;for(let i=0;i<n;i++){ps[i+1]=ps[i]+fl[i];if(fl[i]>mxf)mxf=fl[i]}const floor=mxf*(.12-sens/100*.09),out=[];let last=-1e9;
  for(let i=4;i<n-4;i++){const v=fl[i];if(v<floor)continue;const lo=Math.max(0,i-Wn),h2=Math.min(n,i+Wn);if(v<(ps[h2]-ps[lo])/(h2-lo)*mult)continue;let ok=true;for(let j=i-4;j<=i+4;j++)if(fl[j]>v){ok=false;break}if(!ok||i-last<gap)continue;out.push(i/100);last=i}return out}
 function beatClips(){const r=clips.filter(c=>!c.freeze&&hasAud(med(c.mid)));return r.sort((a,b)=>(trOf(b.tr).type==='audio')-(trOf(a.tr).type==='audio')||a.start-b.start)}
@@ -370,8 +423,38 @@ function save(){clearTimeout(saveT);saveT=setTimeout(saveNow,400)}
 function push(){hist=hist.slice(0,hi+1);hist.push(snap0());if(hist.length>120)hist.shift();hi=hist.length-1;save();updTools()}
 function restoreSnap(j){const o=JSON.parse(j);clips=o.clips;tracks=o.tracks;layers=o.layers;markers=o.markers;if(sel&&!(sel.k==='c'?clipById(sel.id):layers.find(l=>l.id===sel.id)))sel=null;dirty=true;tl();insp();save();updTools()}
 const undo=()=>{if(hi>0)restoreSnap(hist[--hi])},redo=()=>{if(hi<hist.length-1)restoreSnap(hist[++hi])};
-function loadMediaMeta(list){for(const mm of list||[]){if(!mm||mm.id==='demo'||media.some(x=>x.id===mm.id))continue;const cached=mediaCache.get(String(mm.id));if(cached&&!cached.missing){media.push(cached);continue}const kind=['video','image','audio'].includes(mm.kind)?mm.kind:null;if(!kind)continue;const m={id:String(mm.id),name:String(mm.name||'файл').slice(0,200),kind,path:typeof mm.path==='string'?mm.path:'',dur:+mm.dur||0,w:+mm.w||0,h:+mm.h||0,thumbs:[],audio:null,missing:true,url:''};media.push(m);
- if(IS_APP&&m.path){m.url=window.shaker.mediaUrl(m.path);probe(m).then(ok=>{if(!media.includes(m))return;m.missing=!ok;if(ok)prepareMedia(m);tl();renderGrid();if(aspect==='orig')setSize();dirty=true})}}}
+function loadMediaMeta(list) {
+  for (const item of list || []) {
+    if (!item || item.id === 'demo') continue;
+    const id = String(item.id);
+    const kind = item.kind;
+    if (media.some(m => m.id === id) || !['video', 'image', 'audio'].includes(kind)) continue;
+    const path = typeof item.path === 'string' ? item.path : '';
+    const cached = mediaCache.get(id);
+    if (cached && !cached.missing && cached.path === path && cached.kind === kind) {
+      media.push(cached);
+      continue;
+    }
+    const m = {id, name: String(item.name || 'файл').slice(0, 200), kind, path,
+      dur: +item.dur || 0, w: +item.w || 0, h: +item.h || 0, thumbs: [], audio: null, missing: true, url: ''};
+    media.push(m);
+    if (!IS_APP || !path) continue;
+    m.url = window.shaker.mediaUrl(path);
+    // Probe a copy so an old source cannot change the metadata of a file relinked while probing.
+    const candidate = {...m};
+    probe(candidate).then(ok => {
+      if (!media.includes(m) || !m.missing || m.url !== candidate.url || m.path !== path) return;
+      if (ok) {
+        Object.assign(m, candidate, {missing: false});
+        prepareMedia(m);
+      }
+      tl();
+      renderGrid();
+      if (aspect === 'orig') setSize();
+      dirty = true;
+    });
+  }
+}
 function applyProject(o){pname=typeof o.name==='string'?o.name.slice(0,60):pname;$('#pname').value=pname;if(ASP.some(x=>x[0]===o.aspect))aspect=o.aspect;res=o.res===1080?1080:720;pfps=PFPS.includes(+o.fps)?+o.fps:30;bgMode=o.bg==='black'?'black':'blur';userMarked=!!o.userMarked;magnet=o.magnet!==false;loadMediaMeta(o.media);
  comps.clear();for(const q of Array.isArray(o.comps)?o.comps:[]){if(!q||!q.comp||typeof q.id!=='string')continue;const T2=parseTracks(q.comp.tracks,false),sc={tracks:T2,clips:[],layers:[]};withScope(sc,0,()=>{sc.clips=parseClips(q.comp.clips);sc.layers=parseLayers(q.comp.layers)});
   comps.set(q.id,{id:q.id,kind:'comp',name:String(q.name||'Сборный клип').slice(0,60),dur:Math.max(.05,+q.dur||1),comp:{tracks:T2,clips:sc.clips,layers:sc.layers},thumbs:[]})}
@@ -571,7 +654,7 @@ async function setBeatsFromClip(clip) {
   if (m.audio === null) {
     const project = projId;
     toast('Анализируем звук…');
-    try { await analyze(m); } catch { toast('Не удалось обработать звук'); return; }
+    try { if (await analyze(m) === null) return; } catch { toast('Не удалось обработать звук'); return; }
     if (project !== projId || !clips.includes(clip)) return;
   }
   if (!m.audio) { toast('В этом клипе нет звука'); return; }
@@ -777,7 +860,7 @@ function op(a){if((a==='del'||a==='dup')&&msel.size>1){if(a==='dup'){const{cs,ls
  const L=selLayer();if(L){layerAct(a==='del'?'del':a==='dup'?'dup':a==='split'?'split':'');return}
  const s=selClip(),c=a==='split'||a==='freeze'?clipUnder(t):s;if(!c){if(a==='split')toast('Под плейхедом нет клипа');return}if(trLocked(c)){toast('Дорожка заблокирована');return}const m=med(c.mid);
  if(a==='detach'&&IS_TAURI&&m?.kind==='video'&&m.audio===null&&!m.missing&&!onATr(c)){
-  const project=projId;toast('Анализируем звук…');analyze(m).then(()=>{if(project===projId&&selClip()===c&&!c.mute)op(a)},()=>toast('Не удалось обработать звук'));return}
+  const project=projId;toast('Анализируем звук…');analyze(m).then(audio=>{if(audio!==null&&project===projId&&selClip()===c&&!c.mute)op(a)},()=>toast('Не удалось обработать звук'));return}
  if(a==='split'){const n=splitClip(c,t);if(!n)return;sel={k:'c',id:n.id}}
  else if(a==='del'){clips.splice(clips.indexOf(c),1);dropEl(c.id);sel=null;compact();cleanTracks()}
  else if(a==='dup'){const n=clone(c);n.id=uid();if(isMainC(c)&&!magnet){n.start=cend(c);if(overlaps(c.tr,n.start,cend(n),n)){let e2=0;for(const y of clips)if(y.tr===c.tr)e2=Math.max(e2,cend(y));n.start=e2}clips.push(n)}else if(isMainC(c)){n.start=c.start+.0005;clips.splice(clips.indexOf(c)+1,0,n);compact()}else{n.start=cend(c);clips.push(n);if(overlaps(n.tr,n.start,cend(n),n))n.tr=newTrack(trOf(c.tr).type).id}sel={k:'c',id:n.id}}
