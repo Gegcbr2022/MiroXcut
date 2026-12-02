@@ -356,7 +356,9 @@ function beatsFrom(c){const m=med(c.mid);if(!m||!m.audio)return[];return pickBea
 function ensureCtx(){if(actx){if(actx.state==='suspended')actx.resume();return}try{actx=new AudioContext();master=actx.createGain();master.connect(actx.destination);xdest=actx.createMediaStreamDestination();master.connect(xdest);for(const e of els.values())connectEl(e)}catch(e){actx=null}}
 function connectEl(e){if(e.g||!actx)return;try{const s=actx.createMediaElementSource(e.el);e.g=actx.createGain();s.connect(e.g);e.g.connect(master)}catch(err){}}
 function elFor(c){const m=med(c.mid);if(!m||m.missing||!m.url||(m.kind!=='video'&&m.kind!=='audio'))return null;let e=els.get(c.id);if(e&&e.url===m.url)return e;if(e)dropEl(c.id);
- const el=document.createElement(m.kind==='audio'?'audio':'video');el.preload='auto';el.playsInline=true;el.crossOrigin='anonymous';el.src=m.url;el.addEventListener('seeked',()=>{dirty=true});el.addEventListener('loadeddata',()=>{dirty=true});e={el,url:m.url,g:null,mid:m.id};els.set(c.id,e);connectEl(e);return e}
+ const el=document.createElement(m.kind==='audio'?'audio':'video');el.preload='auto';el.playsInline=true;el.crossOrigin='anonymous';
+ for(const event of ['loadedmetadata','loadeddata','seeked'])el.addEventListener(event,()=>{dirty=true});
+ el.src=m.url;e={el,url:m.url,g:null,mid:m.id};els.set(c.id,e);connectEl(e);return e}
 function dropEl(id){const e=els.get(id);if(!e)return;try{e.el.pause();e.el.removeAttribute('src');e.el.load()}catch(err){}els.delete(id)}
 function dropEls(mid){for(const[id,e]of[...els])if(e.mid===mid)dropEl(id)}
 function gainOf(c,u){const tr=trOf(c.tr);if(c.mute||c.freeze||(tr&&tr.mute))return 0;const D=cdur(c);let g=(c.kf&&c.kf.vol&&c.kf.vol.length?kfAt(c.kf.vol,u,c.vol):c.vol)/100;if(c.fin>0&&u<c.fin)g*=u/c.fin;if(c.fout>0&&u>D-c.fout)g*=Math.max(0,(D-u)/c.fout);return g}
@@ -476,8 +478,44 @@ function pause(){if(!playing)return;playing=false;for(const e of els.values())if
 function seek(x){pcStop();t=clamp(x,0,projDur());if(playing){clk0=performance.now();tl0=t}dirty=true;scheduleCards();inspSoon()}
 function inspSoon(){if(!(selClip()||selLayer())||playing)return;clearTimeout(inspT);inspT=setTimeout(()=>{if(!drag||drag.k==='seek')insp()},60)}
 function updPH(){const p=$('#ph');if(p){p.style.left=(HD+t*pps)+'px';const l=p.querySelector('.phl');if(l)l.textContent=fmtTC(t)+' · кадр '+(Math.round(t*pfps)+1)}$('#tc').innerHTML=`<b>${fmtTC(t)}</b> / ${fmtTC(projDur())}`;if(playing){const x=t*pps;if(x>tlEl.scrollLeft+tlEl.clientWidth-HD-40||x<tlEl.scrollLeft)tlEl.scrollLeft=x-40}if(exporting){const b=$('#pb');if(b)b.style.width=(t/projDur()*100)+'%'}}
-function loop(){if(offx){requestAnimationFrame(loop);return}if(playing){t=tl0+(performance.now()-clk0)/1000;const PD=projDur();if(t>=PD){t=PD;playing=false;for(const e of els.values())e.el.pause();updBtn();if(exporting)endExport();else{scheduleCards();inspSoon()}}dirty=true}
- sync();if(dirty){dirty=false;if(pcShow())updPH();else{const r0=performance.now();render();updPH();if(playing&&!exporting)pvAdapt(performance.now()-r0)}}else if(!playing)pcIdle();requestAnimationFrame(loop)}
+function renderPreview(){
+ const playhead=t;
+ if(!playing&&!exporting){
+  const duration=projDur();
+  // The end of the timeline is exclusive. Keep the final frame visible there.
+  if(duration>0&&t>=duration)t=Math.max(0,Math.ceil(duration*pfps-1e-6)-1)/pfps;
+ }
+ try{
+  sync();
+  if(!pcShow()){
+   const started=performance.now();
+   render();
+   if(playing&&!exporting)pvAdapt(performance.now()-started);
+  }
+ }finally{t=playhead}
+ updPH();
+}
+function loop(){
+ if(!offx){
+  if(playing){
+   t=tl0+(performance.now()-clk0)/1000;
+   const duration=projDur();
+   if(t>=duration){
+    t=duration;
+    if(exporting){
+     playing=false;
+     for(const e of els.values())e.el.pause();
+     updBtn();
+     endExport();
+    }else pause();
+   }
+   dirty=true;
+  }
+  if(dirty){dirty=false;renderPreview()}
+  else if(!playing)pcIdle();
+ }
+ requestAnimationFrame(loop);
+}
 // Авто-качество: если кадр считается дольше ~28 мс (меньше 30 к/с), превью на время проигрывания уменьшается; на паузе — полное.
 function pvAdapt(ms){rEma=rEma?rEma*.8+ms*.2:ms;const now=performance.now();if(pq!=='auto'||now<rCool)return;
  if(rEma>28&&pvS>.5){pvS=pvS>.8?.75:.5;rCool=now+900;rEma=0;rGood=0;setSize(true)}
