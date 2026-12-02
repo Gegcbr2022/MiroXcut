@@ -366,11 +366,92 @@ async fn exchange_code(client: &Client, code: &str, verifier: &str) -> Result<St
     Ok(credentials.key)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditorContext {
+    duration: f64,
+    fps: f64,
+    playhead: f64,
+    aspect: String,
+    aspects: Vec<String>,
+    clips: Vec<EditorClip>,
+    effects: Vec<EditorEffect>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EditorClip {
+    id: String,
+    start: f64,
+    duration: f64,
+    kind: String,
+    locked: bool,
+    muted: bool,
+    selected: bool,
+    volume: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EditorEffect {
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+}
+
+fn valid_editor_context(context: &EditorContext) -> bool {
+    const ASPECTS: [&str; 6] = ["orig", "9:16", "16:9", "1:1", "4:5", "21:9"];
+    const CLIP_KINDS: [&str; 7] = ["video", "audio", "image", "text", "effect", "comp", "clip"];
+    context.duration.is_finite()
+        && context.duration > 0.0
+        && context.fps.is_finite()
+        && context.fps > 0.0
+        && context.playhead.is_finite()
+        && context.playhead >= 0.0
+        && context.playhead <= context.duration
+        && ASPECTS.contains(&context.aspect.as_str())
+        && context.aspects.len() <= ASPECTS.len()
+        && context
+            .aspects
+            .iter()
+            .all(|aspect| ASPECTS.contains(&aspect.as_str()))
+        && context.clips.len() <= 32
+        && context.clips.iter().all(|clip| {
+            clip.id.strip_prefix('c').is_some_and(|index| {
+                (1..=10).contains(&index.len()) && index.bytes().all(|byte| byte.is_ascii_digit())
+            }) && CLIP_KINDS.contains(&clip.kind.as_str())
+                && (0.0..=context.duration).contains(&clip.start)
+                && clip.duration.is_finite()
+                && clip.duration > 0.0
+        })
+        && context.effects.len() <= 64
+        && context.effects.iter().all(|effect| {
+            (1..=32).contains(&effect.kind.len())
+                && effect.kind.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'_'
+                        || byte == b'-'
+                })
+                && effect.name.chars().count() <= 64
+                && !effect.name.chars().any(char::is_control)
+        })
+}
+
+const EDIT_INSTRUCTIONS: &str = r#"Ты предлагаешь план монтажа для MiroXcut. Сообщение пользователя содержит request (запрос) и editor (метаданные текущего таймлайна). Медиа недоступны. Отвечай только одним JSON-объектом вида {"actions":[...]}, без пояснений и Markdown. Поддерживаются только такие объекты действий:
+{"type":"set_aspect","aspect":"9:16"}
+{"type":"split","clipId":"c1","time":2.5}
+{"type":"add_effect","effect":"example","start":0,"duration":2,"strength":65}
+{"type":"set_volume","clipId":"c1","volume":85}
+{"type":"set_marker","time":3}
+Выбирай aspect из editor.aspects, clipId из editor.clips и effect из editor.effects[].type. strength необязателен, от 0 до 100; volume от 0 до 200. Время в секундах таймлайна внутри editor.duration. Длительность эффекта от одного кадра (1 / editor.fps) до 30 секунд, целиком в пределах таймлайна. Разрез делай внутри незаблокированного клипа, оставив хотя бы один кадр с каждой стороны. Меняй громкость только у незаблокированных клипов с volume: true. Если меняешь громкость и режешь один клип, выставь громкость перед разрезом. Один разрез на клип. До 12 действий. Если запрос невыполним доступными действиями, верни {"actions":[]}."#;
+
 #[tauri::command]
 pub(crate) async fn ai_suggest(
     state: State<'_, AiState>,
     prompt: String,
     mode: String,
+    editor_context: Option<EditorContext>,
 ) -> Result<String, String> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
@@ -379,7 +460,23 @@ pub(crate) async fn ai_suggest(
     if prompt.chars().take(MAX_PROMPT_CHARS + 1).count() > MAX_PROMPT_CHARS {
         return Err(format!("Сократи описание до {MAX_PROMPT_CHARS} символов."));
     }
-    let instructions = mode_instructions(&mode).ok_or("Выбери тип подсказки.")?;
+    let (system_message, user_message, max_tokens) = if mode == "edit" {
+        let context = editor_context
+            .filter(valid_editor_context)
+            .ok_or("Не удалось прочитать текущий таймлайн.")?;
+        (
+            EDIT_INSTRUCTIONS.to_owned(),
+            json!({"request": prompt, "editor": context}).to_string(),
+            1_500,
+        )
+    } else {
+        let instructions = mode_instructions(&mode).ok_or("Выбери тип подсказки.")?;
+        (
+            format!("Ты помощник видеоредактора MiroXcut. {instructions} Отвечай на языке запроса простым текстом. Ты видишь только описание, которое ввёл пользователь."),
+            prompt.to_owned(),
+            700,
+        )
+    };
     let (session, mut cancelled) = {
         let inner = state.lock()?;
         let session = inner.session.clone().ok_or("Сначала войди в OpenRouter.")?;
@@ -395,7 +492,7 @@ pub(crate) async fn ai_suggest(
     let result = tokio::select! {
         biased;
         _ = cancelled.changed() => return Err("Запрос отменён после выхода из OpenRouter.".into()),
-        result = request_suggestion(client, &session.key, instructions, prompt) => result,
+        result = request_suggestion(client, &session.key, &system_message, &user_message, max_tokens) => result,
     };
     match result {
         Ok(text) => Ok(text),
@@ -446,18 +543,19 @@ struct Message {
 async fn request_suggestion(
     client: &Client,
     key: &str,
-    instructions: &str,
-    prompt: &str,
+    system_message: &str,
+    user_message: &str,
+    max_tokens: usize,
 ) -> Result<String, SuggestionError> {
     let response = client
         .post(COMPLETIONS_URL)
         .bearer_auth(key)
         .json(&json!({
             "model": MODEL,
-            "max_tokens": 700,
+            "max_tokens": max_tokens,
             "messages": [
-                {"role": "system", "content": format!("Ты помощник видеоредактора MiroXcut. {instructions} Отвечай на языке запроса простым текстом. Ты видишь только описание, которое ввёл пользователь.")},
-                {"role": "user", "content": prompt},
+                {"role": "system", "content": system_message},
+                {"role": "user", "content": user_message},
             ],
         }))
         .send()

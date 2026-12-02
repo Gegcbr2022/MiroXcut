@@ -185,7 +185,7 @@ function tfAt(c,u){const T={x:valAt(c,'x',u),y:valAt(c,'y',u),s:valAt(c,'s',u),r
 function mkClip(m,tr,start,isMain){return{id:uid(),mid:m.id,tr,start,in:0,out:m.kind==='image'?3:m.dur,speed:1,curve:null,cvn:'',vol:100,fin:0,fout:0,mute:false,pitch:true,fit:isMain?'cover':'contain',blend:'source-over',tf:{x:0,y:0,s:isMain?100:55,r:0,o:100},kf:{x:[],y:[],s:[],r:[],o:[],vol:[]},ain:{t:'none',d:.5},aout:{t:'none',d:.5},freeze:false,fd:2}}
 function newTrack(type){const tr={id:uid(),type,main:false,mute:false,hide:false};if(type==='video'){let i=-1;tracks.forEach((x,j)=>{if(x.type==='video')i=j});tracks.splice(i+1,0,tr)}else tracks.push(tr);return tr}
 function cleanTracks(){tracks=tracks.filter(tr=>tr.main||clips.some(c=>c.tr===tr.id))}
-function compact(){const tr=mainTr();if(!tr||!magnet)return;const cs=clips.filter(c=>c.tr===tr.id).sort((a,b)=>a.start-b.start);let x=0;for(const c of cs){c.start=x;x+=cdur(c)}}
+function compact(){const tr=mainTr();if(!tr||!magnet)return;if(globalThis.miroEdit?.compact(clips,tr.id,cdur))return;const cs=clips.filter(c=>c.tr===tr.id).sort((a,b)=>a.start-b.start);let x=0;for(const c of cs){c.start=x;x+=cdur(c)}}
 function projDur(){let d=0;for(const c of clips)d=Math.max(d,cend(c));for(const L of layers)if(!L.full)d=Math.max(d,L.start+L.dur);return Math.max(d,1)}
 const overlaps=(trId,s,e,ex)=>clips.some(c=>c!==ex&&c.tr===trId&&c.start<e-1e-3&&cend(c)>s+1e-3);
 function mainCuts(){const tr=mainTr();return clips.filter(c=>c.tr===tr.id).map(cend).sort((a,b)=>a-b).slice(0,-1)}
@@ -196,9 +196,20 @@ function placeMedia(m,tgt,at){if(!m||m.missing){toast('Файл не найде�
  else{let tr=tgt&&tgt!=='newa'?trOf(tgt):null;if(tr&&tr.type!=='audio')tr=null;c=mkClip(m,'',Math.max(0,at),false);c.tf.s=100;if(!tr)tr=tracks.find(x=>x.type==='audio'&&!overlaps(x.id,c.start,cend(c)));if(!tr||overlaps(tr.id,c.start,cend(c)))tr=newTrack('audio');c.tr=tr.id;clips.push(c)}
  return c}
 function clipUnder(at){const cs=clips.filter(c=>at>=c.start&&at<cend(c));const s=selClip();if(s&&cs.includes(s))return s;const tr=mainTr();return cs.find(c=>c.tr===tr.id)||cs[0]||null}
-function splitClip(c,at){const u=at-c.start,D=cdur(c);if(u<.03||u>D-.03){toast('Поставь плейхед внутрь клипа');return null}const m=med(c.mid);if(c.curve){c.speed*=cvAvg(c.curve);c.curve=null;c.cvn='';toast('Кривая скорости заменена обычной скоростью')}
+function splitClip(c,at){
+ const duration=cdur(c),m=med(c.mid),frame=1/pfps;
+ const edit=globalThis.miroEdit?.split(c,at,m?.kind,duration,c.curve?cvAvg(c.curve):1,frame);
+ if(edit===null){toast('Оставь хотя бы один кадр с каждой стороны разреза');return null}
+ if(edit){
+  const right={...clone(c),...edit.right,id:uid()};
+  Object.assign(c,edit.left);
+  clips.splice(clips.indexOf(c)+1,0,right);compact();
+  if(edit.flattenedRamp)toast('Недопустимая кривая скорости заменена постоянной');
+  return right;
+ }
+ const u=at-c.start,minimum=Math.min(.03,frame)-1e-9;if(u<minimum||u>duration-minimum){toast('Поставь плейхед внутрь клипа');return null}if(c.curve){c.speed*=cvAvg(c.curve);c.curve=null;c.cvn='';toast('Кривая скорости заменена обычной скоростью')}
  const s=srcAt(c,u),n=clone(c);n.id=uid();n.start=at;
- if(c.freeze){n.fd=c.fd-u;c.fd=u}else if(m.kind==='image'){n.out=c.out-u;c.out=u}else{n.in=s;c.out=s}
+ if(c.freeze){n.fd=c.fd-u;c.fd=u}else if(m?.kind==='image'){n.out=c.out-u;c.out=u}else{n.in=s;c.out=s}
  for(const p of Object.keys(c.kf)){[c.kf[p],n.kf[p]]=splitKeyframes(c.kf[p],u)}
  c.aout={t:'none',d:.5};n.ain={t:'none',d:.5};clips.splice(clips.indexOf(c)+1,0,n);compact();return n}
 
@@ -511,16 +522,35 @@ function demoLayerState(list, ignoreSeed = false) {
 }
 
 // ===== История и сохранение =====
-const snap0=()=>JSON.stringify({clips,tracks,layers,markers});
+const snap0=()=>JSON.stringify({clips,tracks,layers,markers,userMarked,aspect,pfps,magnet});
+let editRevision=0;
+const revisionToken=()=>`${projId}:${editRevision}`;
 function projData(){return{app:'shaker',v:3,name:pname,aspect,res,fps:pfps,bg:bgMode,userMarked,magnet,demoEffects:!!demoJson&&demoLayerState(layers)===demoJson,media:media.map(m=>({id:m.id,name:m.name,kind:m.kind,path:m.path||'',dur:m.dur,w:m.w,h:m.h})),comps:[...comps.values()].map(m=>({id:m.id,name:m.name,dur:m.dur,comp:m.comp})),tracks,clips,layers,markers}}
 function readIdx(){try{const a=JSON.parse(localStorage.getItem(IKEY)||'[]');return Array.isArray(a)?a.filter(x=>x&&typeof x.id==='string'):[]}catch(e){return[]}}
 function writeIdx(a){try{localStorage.setItem(IKEY,JSON.stringify(a))}catch(e){}}
 function thumbData(){try{const c=document.createElement('canvas');c.width=192;c.height=108;const g=c.getContext('2d');g.fillStyle='#000';g.fillRect(0,0,192,108);const z=Math.min(192/W,108/H);g.drawImage(cv,(192-W*z)/2,(108-H*z)/2,W*z,H*z);return c.toDataURL('image/jpeg',.7)}catch(e){return''}}
 function saveNow(){clearTimeout(saveT);if(!projId)return;try{localStorage.setItem(PKEY+projId,JSON.stringify(projData()));const idx=readIdx();let e=idx.find(x=>x.id===projId);if(!e){e={id:projId};idx.unshift(e)}e.name=pname;e.updated=Date.now();e.dur=projDur();e.thumb=thumbData();writeIdx(idx);localStorage.setItem(LKEY,projId);$('#saved').textContent='Сохранено '+new Date().toTimeString().slice(0,5)}catch(e){$('#saved').textContent='Не сохранено: мало места'}}
 function save(){clearTimeout(saveT);saveT=setTimeout(saveNow,400)}
-function push(){hist=hist.slice(0,hi+1);hist.push(snap0());if(hist.length>120)hist.shift();hi=hist.length-1;save();updTools()}
-function restoreSnap(j){const o=JSON.parse(j);clips=o.clips;tracks=o.tracks;layers=o.layers;markers=o.markers;if(sel&&!(sel.k==='c'?clipById(sel.id):layers.find(l=>l.id===sel.id)))sel=null;dirty=true;tl();insp();save();updTools()}
-const undo=()=>{if(hi>0)restoreSnap(hist[--hi])},redo=()=>{if(hi<hist.length-1)restoreSnap(hist[++hi])};
+function push(){
+ const plan=window.miroEdit?.history(hi,hist.length,'push',120);
+ const snapshot=snap0();
+ if(plan){hist=hist.slice(plan.skip,plan.keep);hist.push(snapshot);hi=plan.index}
+ else{hist=hist.slice(0,hi+1);hist.push(snapshot);if(hist.length>120)hist.shift();hi=hist.length-1}
+ editRevision++;save();updTools();
+}
+function restoreSnap(j){
+ const o=JSON.parse(j);const oldAspect=aspect;
+ ({clips,tracks,layers,markers,userMarked,aspect,pfps,magnet}=o);
+ if(sel&&!(sel.k==='c'?clipById(sel.id):layers.find(l=>l.id===sel.id)))sel=null;
+ if(oldAspect!==aspect){$('#asp').value=aspect;setSize(true)}
+ t=clamp(t,0,projDur());editRevision++;dirty=true;tl();insp();save();updTools();
+}
+function stepHistory(direction){
+ const plan=window.miroEdit?.history(hi,hist.length,direction,120);
+ const next=plan?.index??(direction==='undo'?Math.max(0,hi-1):Math.min(hist.length-1,hi+1));
+ if(next!==hi&&hist[next]){hi=next;restoreSnap(hist[hi])}
+}
+const undo=()=>stepHistory('undo'),redo=()=>stepHistory('redo');
 function loadMediaMeta(list) {
   for (const item of list || []) {
     if (!item || item.id === 'demo') continue;
@@ -822,9 +852,9 @@ const seekTo=(v,x)=>new Promise(r=>{let ok=false;const f=()=>{if(ok)return;ok=tr
 // карту яркости 16×9 (структура кадра). Склейка — место, где кадры ДО и ПОСЛЕ сильно отличаются друг от
 // друга, но внутри каждой группы похожи между собой. Поэтому тряска, смаз, панорама и вспышки (которые
 // меняют кадр постепенно или на 1–2 кадра) не считаются склейкой.
-async function detectScenes(m,sv,onp){if(!m||m.kind!=='video'||m.missing||!m.url)throw new Error('нужно видео');const key='v2_'+sv;m.scn=m.scn||{};if(m.scn[key])return m.scn[key];
+async function detectScenes(m,sv,onp,options={}){if(!m||m.kind!=='video'||m.missing||!m.url)throw new Error('нужно видео');const key='v2_'+sv+(options.end==null?'':`_${options.start.toFixed(3)}_${options.end.toFixed(3)}`);m.scn=m.scn||{};if(m.scn[key])return m.scn[key];
  // точный покадровый поиск склеек (js/scenes.js): отсекает тряску, смаз, вспышки, глитчи и эффекты-удары
- const cuts=await SCN.detect(m.url,m.dur,sv,onp);m.scn[key]=cuts;return cuts}
+ const cuts=await SCN.detect(m.url,m.dur,sv,onp,undefined,options);m.scn[key]=cuts;return cuts}
 const sceneClips=scope=>{const s0=selClip(),base=scope==='sel'&&s0?[s0]:scope==='main'?clips.filter(c=>isMainC(c)):clips;return base.filter(c=>{const m=med(c.mid);return m&&m.kind==='video'&&!m.missing&&!onATr(c)&&!c.freeze})};
 async function scenesFor(cs){const mids=[...new Set(cs.map(c=>c.mid))],out=new Map();let k=0;for(const mid of mids){out.set(mid,await detectScenes(med(mid),sceneSens,p=>toast(`Ищу смены кадров${mids.length>1?` (${k+1}/${mids.length})`:''}: ${Math.round(p*100)}%`)));k++}return out}
 async function sceneMarkers(scope){if(sceneBusy){toast('Анализ уже идёт');return}const cs=sceneClips(scope);if(!cs.length){toast(scope==='sel'?'Выбери видеоклип на таймлайне':'Нет видео-клипов для анализа');return}sceneBusy=true;updTools();let add=0;
@@ -929,6 +959,12 @@ tlin.addEventListener('pointerdown',e=>{hideMenu();if(e.button!==0||e.target.clo
  if(e.target.closest('.rul')){drag={k:'seek',cx:e.clientX};pause();seek(snapF(lx(e)/pps));tl();requestAnimationFrame(edgeLoop);return}
  drag={k:'box',x0:e.clientX,y0:e.clientY,add,base:new Set(msel),mv:false};e.preventDefault()});
 const keyOfEl=el=>el.classList.contains('cl')?'c:'+el.dataset.c:'l:'+(layers[+el.dataset.i]||{}).id;
+function moveItems(raw,first,second,group,base){
+ const plan=window.miroEdit?.move(raw,first,second,group?.map(item=>item.s0)??[],base);
+ const start=plan?.start??Math.max(0,Math.abs(first-raw)<=Math.abs(second-raw)?first:second);
+ if(group)group.forEach((item,index)=>{item.o.start=plan?.groupStarts[index]??Math.max(0,item.s0+start-base)});
+ return start;
+}
 addEventListener('pointermove',e=>{if(!drag||drag.k==='crv'||drag.k==='ez')return;snapHit=null;
  if(drag.k==='kd'){const x=lx(e);if(!drag.mv&&Math.abs(x-drag.x0)<3)return;drag.mv=true;const nt=clamp(snapF(drag.st+drag.t0+(x-drag.x0)/pps)-drag.st,0,drag.dur);if(Math.abs(nt-drag.cur)<1e-6)return;
   const arrs=Object.values(drag.o.kf);if(arrs.some(a=>a.some(q=>Math.abs(q.t-nt)<KEPS&&!drag.ks.includes(q))))return;for(const q of drag.ks)q.t=nt;for(const a of arrs)a.sort((p,q)=>p.t-q.t);drag.cur=nt;dirty=true;tl();return}
@@ -937,13 +973,17 @@ addEventListener('pointermove',e=>{if(!drag||drag.k==='crv'||drag.k==='ez')retur
   const hit=new Set(drag.add?drag.base:[]);let last=null;for(const el of tlin.querySelectorAll('.cl,.bar')){const r=el.getBoundingClientRect();if(r.right<x1||r.left>x2||r.bottom<y1||r.top>y2)continue;if(el.classList.contains('cl')){const c=clipById(el.dataset.c);if(c&&trLocked(c))continue}const k=keyOfEl(el);hit.add(k);last=k}
   msel=hit;for(const el of tlin.querySelectorAll('.cl,.bar'))el.classList.toggle('sel',hit.has(keyOfEl(el)));if(last)sel={k:last[0],id:last.slice(2)};else if(!hit.size)sel=null;return}
  const x=lx(e);if(drag.k==='seek'){drag.cx=e.clientX;const nt=snapF(clamp(x/pps,0,projDur()));if(Math.abs(nt-t)>1e-6)seek(nt);return}if(drag.k==='mk'){if(!drag.mv&&Math.abs(x-drag.x0)<3)return;drag.mv=true;let v=Math.max(0,drag.v0+(x-drag.x0)/pps);if(snapOn){const th=9/pps;let bd=th;for(const c0 of[t,...clips.flatMap(c=>[c.start,cend(c)])]){if(Math.abs(c0-v)<bd){bd=Math.abs(c0-v);snapHit=c0}}if(snapHit!=null)v=snapHit}markers[drag.i]=Math.round(v*100)/100;tl();return}const dt=(x-drag.x0)/pps;if(Math.abs(x-drag.x0)>2||(drag.k==='l'&&drag.m==='m'&&Math.abs(e.clientY-drag.y0)>5))drag.mv=true;if(!drag.mv)return;
- if(drag.k==='l'){const{L,s0,d0}=drag;if(drag.m==='m'){const el=document.elementFromPoint(e.clientX,e.clientY),rr=el&&el.closest('[data-lr]');if(rr)drag.tr=rr.dataset.lr==='new'?'new':+rr.dataset.lr;else if(el&&el.closest('.rul'))drag.tr='new'}const fq=1/pfps;if(drag.m==='m'){const a=snapT(s0+dt,L),b=snapT(s0+dt+d0,L)-d0;L.start=snapHit!=null?Math.max(0,Math.abs(a-(s0+dt))<=Math.abs(b-(s0+dt))?a:b):snapF(s0+dt);if(drag.grp){const d2=L.start-s0;for(const g of drag.grp)g.o.start=Math.max(0,g.s0+d2)}}else if(drag.m==='l'){let ns=snapT(s0+dt,L);if(snapHit==null)ns=snapF(ns);ns=clamp(ns,0,s0+d0-fq);L.dur=s0+d0-ns;L.start=ns}else{let ne=snapT(s0+d0+dt,L);if(snapHit==null)ne=snapF(ne);ne=Math.max(L.start+fq,ne);L.dur=ne-L.start}dirty=true;tl();return}
+ if(drag.k==='l'){const{L,s0,d0}=drag;if(drag.m==='m'){const el=document.elementFromPoint(e.clientX,e.clientY),rr=el&&el.closest('[data-lr]');if(rr)drag.tr=rr.dataset.lr==='new'?'new':+rr.dataset.lr;else if(el&&el.closest('.rul'))drag.tr='new'}const fq=1/pfps;if(drag.m==='m'){const raw=s0+dt,a=snapT(raw,L),b=snapT(raw+d0,L)-d0,f=snapF(raw);L.start=moveItems(raw,snapHit==null?f:a,snapHit==null?f:b,drag.grp,s0)}else if(drag.m==='l'){let ns=snapT(s0+dt,L);if(snapHit==null)ns=snapF(ns);ns=clamp(ns,0,s0+d0-fq);L.dur=s0+d0-ns;L.start=ns}else{let ne=snapT(s0+d0+dt,L);if(snapHit==null)ne=snapF(ne);ne=Math.max(L.start+fq,ne);L.dur=ne-L.start}dirty=true;tl();return}
  const c=drag.c,s0=drag.s,m=med(c.mid),se=c.speed*(c.curve?cvAvg(c.curve):1),main=isMainC(c);
- if(drag.m==='m'){let ns=s0.start+dt;const D=cdur(c),a=snapT(ns,c),b=snapT(ns+D,c)-D;ns=Math.abs(a-ns)<=Math.abs(b-ns)?a:b;c.start=Math.max(0,ns);
-  if(drag.grp){const d2=c.start-s0.start;for(const g of drag.grp)g.o.start=Math.max(0,g.s0+d2)}
-  else{const el=document.elementFromPoint(e.clientX,e.clientY),rr=el&&el.closest('[data-tr]');let tg=rr?rr.dataset.tr:drag.tgt;const want=m&&m.kind==='audio'?'audio':'video',tr=trOf(tg);if((tr&&tr.type!==want)||(tr&&tr.lock)||(tg==='newv'&&want!=='video')||(tg==='newa'&&want!=='audio'))tg=drag.tgt;drag.tgt=tg}}
- else if(drag.m==='l'){const S=snapT(cend(s0)-cdur(s0)+dt,c),d2=S-s0.start;if(c.freeze){c.fd=clamp(s0.fd-d2,.1,60);if(!main||!magnet)c.start=cend(s0)-c.fd}else if(m.kind==='image'){c.out=clamp(s0.out-d2,.1,3600);if(!main||!magnet)c.start=cend(s0)-c.out}else{c.in=clamp(s0.in+d2*se,0,s0.out-.05*se);if(!main||!magnet)c.start=s0.start+(c.in-s0.in)/se}}
- else{const E=snapT(cend(s0)+dt,c),d2=E-cend(s0);if(c.freeze)c.fd=clamp(s0.fd+d2,.1,60);else if(m.kind==='image')c.out=clamp(s0.out+d2,.1,3600);else c.out=clamp(s0.out+d2*se,s0.in+.05*se,m.dur||s0.out)}
+ if(drag.m==='m'){const raw=s0.start+dt,D=cdur(c),a=snapT(raw,c),b=snapT(raw+D,c)-D;c.start=moveItems(raw,a,b,drag.grp,s0.start);
+  if(!drag.grp){const el=document.elementFromPoint(e.clientX,e.clientY),rr=el&&el.closest('[data-tr]');let tg=rr?rr.dataset.tr:drag.tgt;const want=m&&m.kind==='audio'?'audio':'video',tr=trOf(tg);if((tr&&tr.type!==want)||(tr&&tr.lock)||(tg==='newv'&&want!=='video')||(tg==='newa'&&want!=='audio'))tg=drag.tgt;drag.tgt=tg}}
+ else{
+  const left=drag.m==='l',edge=left?s0.start:cend(s0),delta=snapT(edge+dt,c)-edge;
+  const trim=window.miroEdit?.trim(s0,drag.m,delta,m?.kind,m?.dur||s0.out,cdur(s0),se,main&&magnet);
+  if(trim)Object.assign(c,trim);
+  else if(left){if(c.freeze){c.fd=clamp(s0.fd-delta,.1,60);if(!main||!magnet)c.start=cend(s0)-c.fd}else if(m?.kind==='image'){c.out=clamp(s0.out-delta,.1,3600);if(!main||!magnet)c.start=cend(s0)-c.out}else{c.in=clamp(s0.in+delta*se,0,s0.out-.05*se);if(!main||!magnet)c.start=s0.start+(c.in-s0.in)/se}}
+  else if(c.freeze)c.fd=clamp(s0.fd+delta,.1,60);else if(m?.kind==='image')c.out=clamp(s0.out+delta,.1,3600);else c.out=clamp(s0.out+delta*se,s0.in+.05*se,m?.dur||s0.out);
+ }
  if(main&&drag.m!=='m')compact();dirty=true;tl()});
 addEventListener('pointerup',()=>{if(!drag)return;const d=drag;drag=null;snapHit=null;
  if(d.k==='crv'||d.k==='ez'){push();tl();insp();return}
@@ -968,15 +1008,44 @@ tlin.addEventListener('dblclick',e=>{const m=e.target.closest('.mkr');if(!m)retu
 // колесо: Ctrl — масштаб вокруг курсора, Shift — прокрутка вбок
 tlEl.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.target.closest('.rul')){e.preventDefault();pause();seek(snapF(t)+(e.deltaY>0?1:-1)/pfps);return}if(e.ctrlKey||e.metaKey){e.preventDefault();const R=tlEl.getBoundingClientRect(),off=e.clientX-R.left-HD,time=(off+tlEl.scrollLeft)/pps;setZoom(pps*(e.deltaY<0?1.15:1/1.15));tlEl.scrollLeft=Math.max(0,time*pps-off)}else if(e.shiftKey&&!e.deltaX){e.preventDefault();tlEl.scrollLeft+=e.deltaY}},{passive:false});
 // ----- копировать / вставить -----
-function copySel(cut){const{cs,ls}=selItems();const cs2=cs.filter(c=>!trLocked(c));if(!cs2.length&&!ls.length){toast('Нечего копировать — выдели клип или эффект');return}const base=Math.min(...cs2.map(c=>c.start),...ls.map(L=>L.full?0:L.start));clipBoard={base,cs:cs2.map(c=>({c:clone(c),main:isMainC(c),type:trOf(c.tr).type,tr:c.tr})),ls:ls.map(L=>clone(L))};
- if(cut){for(const c of cs2){clips.splice(clips.indexOf(c),1);dropEl(c.id)}for(const L of ls)layers.splice(layers.indexOf(L),1);sel=null;msel=new Set();compact();cleanTracks();push();tl();insp();dirty=true}toast((cut?'Вырезано':'Скопировано')+`: ${cs2.length+ls.length}`)}
+function removeTimelineItems(selectedClips,selectedLayers){
+ const plan=window.miroEdit?.remove(clips,layers,selectedClips,selectedLayers,trLocked);
+ const removed=plan?.removedClips??selectedClips.filter(c=>!trLocked(c));
+ const effects=plan?.removedLayers??selectedLayers;
+ if(plan){clips=plan.clips;layers=plan.layers}
+ else{clips=clips.filter(c=>!removed.includes(c));layers=layers.filter(L=>!effects.includes(L))}
+ for(const clip of removed)dropEl(clip.id);
+ return removed.length+effects.length;
+}
+function copySel(cut){
+ const{cs,ls}=selItems(),board=window.miroEdit?.clipboard(cs,ls,trOf),allowed=cs.filter(c=>!trLocked(c));
+ if(board===null||(!allowed.length&&!ls.length)){toast('Нечего копировать — выдели клип или эффект');return}
+ clipBoard=board??{base:Math.min(...allowed.map(c=>c.start),...ls.map(L=>L.full?0:L.start)),cs:allowed.map(c=>({c:clone(c),main:isMainC(c),type:trOf(c.tr).type,tr:c.tr})),ls:ls.map(L=>clone(L))};
+ if(cut){removeTimelineItems(allowed,ls);sel=null;msel=new Set();compact();cleanTracks();push();tl();insp();dirty=true}
+ toast((cut?'Вырезано':'Скопировано')+`: ${clipBoard.cs.length+clipBoard.ls.length}`);return true;
+}
+function finishPaste(nw){
+ msel=new Set(nw);const f=nw.at(-1);sel=f?{k:f[0],id:f.slice(2)}:null;
+ if(sel)msel.add(skey(sel));push();tl();insp();dirty=true;toast(`Вставлено: ${nw.length}`);
+}
 function pasteAt(at){if(!clipBoard){toast('Буфер пуст — сначала скопируй (Ctrl+C)');return}const nw=[];const off=x=>Math.max(0,at+(x-clipBoard.base));
+ const plan=window.miroEdit?.paste(clips,tracks,clipBoard,at,magnet,cdur);
+ if(plan){
+  for(const {source,start} of plan.layers){const L=clone(source);L.id=uid();if(!L.full)L.start=start;layers.push(L);nw.push('l:'+L.id)}
+  for(const [index,item] of plan.clips.entries()){
+   const tr=item.track??newTrack(item.source.type);
+   const c={...clone(item.source.c),id:uid(),start:item.start,tr:tr.id};
+   clips.push(c);nw.push('c:'+c.id);
+   if(plan.compact&&index+1===plan.mainCount)compact();
+  }
+  finishPaste(nw);return;
+ }
  for(const l of clipBoard.ls){const L=clone(l);L.id=uid();if(!L.full)L.start=off(l.start);layers.push(L);nw.push('l:'+L.id)}
  const main=mainTr(),mains=clipBoard.cs.filter(x=>x.main).sort((a,b)=>a.c.start-b.c.start);
  if(mains.length){if(magnet){let pos=0;for(const x of clips.filter(x=>x.tr===main.id).sort((a,b)=>a.start-b.start))if(at>x.start+cdur(x)/2)pos=cend(x);mains.forEach((x,i)=>{const n=clone(x.c);n.id=uid();n.tr=main.id;n.start=pos-.0005+i*1e-5;clips.push(n);nw.push('c:'+n.id)});compact()}
   else for(const x of mains){const n=clone(x.c);n.id=uid();n.tr=main.id;n.start=off(x.c.start);if(overlaps(main.id,n.start,cend(n))){let e2=0;for(const y of clips)if(y.tr===main.id)e2=Math.max(e2,cend(y));n.start=e2}clips.push(n);nw.push('c:'+n.id)}}
  for(const x of clipBoard.cs.filter(x=>!x.main)){const n=clone(x.c);n.id=uid();n.start=off(x.c.start);let tr=trOf(x.tr);if(!tr||tr.type!==x.type||tr.lock||overlaps(tr.id,n.start,cend(n)))tr=newTrack(x.type);n.tr=tr.id;clips.push(n);nw.push('c:'+n.id)}
- msel=new Set(nw);const f=nw[nw.length-1];sel=f?{k:f[0],id:f.slice(2)}:null;if(sel)msel.add(skey(sel));push();tl();insp();dirty=true;toast(`Вставлено: ${nw.length}`)}
+ finishPaste(nw)}
 function toggleMute(){const c=selClip();if(!c)return;c.mute=!c.mute;push();tl();insp();toast(c.mute?'Звук клипа выключен':'Звук клипа включён')}
 function clipEdges(){const s0=new Set([0]);for(const c of clips){s0.add(+c.start.toFixed(3));s0.add(+cend(c).toFixed(3))}return[...s0].sort((a,b)=>a-b)}
 function jumpCut(d){const E=clipEdges(),x=d>0?E.find(v=>v>t+.005):[...E].reverse().find(v=>v<t-.005);if(x==null)return;pause();seek(x)}
@@ -1020,18 +1089,44 @@ $('#tbar').addEventListener('input',e=>{if(e.target.id==='zoom'){pps=+e.target.v
 function addMarker(){const m=Math.round(t*100)/100;if(markers.some(x=>Math.abs(x-m)<.03))return;markers.push(m);markers.sort((a,b)=>a-b);userMarked=true;push();tl()}
 
 // ===== Операции с клипами и слоями =====
-function op(a){if((a==='del'||a==='dup')&&msel.size>1){if(a==='dup'){const{cs,ls}=selItems();copySel(false);const end=Math.max(...cs.map(cend),...ls.map(L=>L.full?0:L.start+L.dur));pasteAt(end);return}const{cs,ls}=selItems();let n=0;for(const c of cs){if(trLocked(c))continue;clips.splice(clips.indexOf(c),1);dropEl(c.id);n++}for(const L of ls){layers.splice(layers.indexOf(L),1);n++}sel=null;msel=new Set();compact();cleanTracks();push();tl();insp();dirty=true;toast(`Удалено: ${n}`);return}
+function op(a){if((a==='del'||a==='dup')&&msel.size>1){if(a==='dup'){const{cs,ls}=selItems();if(!copySel(false))return;const end=Math.max(...cs.map(cend),...ls.map(L=>L.full?0:L.start+L.dur));pasteAt(end);return}const{cs,ls}=selItems(),n=removeTimelineItems(cs,ls);if(!n)return;sel=null;msel=new Set();compact();cleanTracks();push();tl();insp();dirty=true;toast(`Удалено: ${n}`);return}
  const L=selLayer();if(L){layerAct(a==='del'?'del':a==='dup'?'dup':a==='split'?'split':'');return}
  const s=selClip(),c=a==='split'||a==='freeze'?clipUnder(t):s;if(!c){if(a==='split')toast('Под плейхедом нет клипа');return}if(trLocked(c)){toast('Дорожка заблокирована');return}const m=med(c.mid);
  if(a==='detach'&&IS_TAURI&&m?.kind==='video'&&m.audio===null&&!m.missing&&!onATr(c)){
   const project=projId;toast('Анализируем звук…');analyze(m).then(audio=>{if(audio!==null&&project===projId&&selClip()===c&&!c.mute)op(a)},()=>toast('Не удалось обработать звук'));return}
  if(a==='split'){const n=splitClip(c,t);if(!n)return;sel={k:'c',id:n.id}}
- else if(a==='del'){clips.splice(clips.indexOf(c),1);dropEl(c.id);sel=null;compact();cleanTracks()}
- else if(a==='dup'){const n=clone(c);n.id=uid();if(isMainC(c)&&!magnet){n.start=cend(c);if(overlaps(c.tr,n.start,cend(n),n)){let e2=0;for(const y of clips)if(y.tr===c.tr)e2=Math.max(e2,cend(y));n.start=e2}clips.push(n)}else if(isMainC(c)){n.start=c.start+.0005;clips.splice(clips.indexOf(c)+1,0,n);compact()}else{n.start=cend(c);clips.push(n);if(overlaps(n.tr,n.start,cend(n),n))n.tr=newTrack(trOf(c.tr).type).id}sel={k:'c',id:n.id}}
- else if(a==='freeze'){if(!isVis(m)||m.kind==='image'||onATr(c)){toast('Стоп-кадр делается из видео');return}const u=t-c.start,s0=srcAt(c,u);let left=c;if(u>.03&&u<cdur(c)-.03){splitClip(c,t)}else if(u<=.03){left=null}const fr=mkClip(m,c.tr,t,isMainC(c));Object.assign(fr,{freeze:true,fd:2,in:s0,out:s0+.05,fit:c.fit,blend:c.blend,tf:clone(c.tf)});fr.start=left?t-.0002:c.start-.0002;
-  if(isMainC(c)&&magnet)clips.splice(clips.indexOf(left||c)+(left?1:0),0,fr);else{for(const x of clips)if(x.tr===c.tr&&x.start>=t-.001&&x!==fr)x.start+=2;clips.push(fr)}compact();sel={k:'c',id:fr.id};toast('Стоп-кадр 2 с — длину можно тянуть за край')}
- else if(a==='detach'){if(!hasAud(m)||m.kind!=='video'||onATr(c)){toast('В клипе нет звука');return}const n=clone(c);n.id=uid();n.kf={x:[],y:[],s:[],r:[],o:[],vol:[]};n.ain={t:'none',d:.5};n.aout={t:'none',d:.5};n.mute=false;let tr=tracks.find(x=>x.type==='audio'&&!overlaps(x.id,c.start,cend(c)));if(!tr)tr=newTrack('audio');n.tr=tr.id;clips.push(n);c.mute=true;sel={k:'c',id:n.id};toast('Звук отделён на аудиодорожку')}
- else if(a==='trimL'||a==='trimR'){const u=t-c.start;if(u<.03||u>cdur(c)-.03)return;const n=splitClip(c,t);if(!n)return;const rm=a==='trimL'?c:n;clips.splice(clips.indexOf(rm),1);dropEl(rm.id);if(a==='trimL'&&!isMainC(n))n.start=c.start;sel={k:'c',id:(a==='trimL'?n:c).id};compact();if(a==='trimL')seek(isMainC(n)?n.start:n.start)}
+ else if(a==='del'){removeTimelineItems([c],[]);sel=null;compact();cleanTracks()}
+ else if(a==='dup'){
+  const n=clone(c);n.id=uid();const main=isMainC(c),plan=window.miroEdit?.duplicate(c,clips,main,magnet,cdur);
+  if(plan){
+   n.start=plan.start;
+   if(plan.mode==='insert'){clips.splice(clips.indexOf(c)+1,0,n);compact()}
+   else{if(plan.mode==='newTrack')n.tr=newTrack(trOf(c.tr).type).id;clips.push(n)}
+  }else if(main&&!magnet){n.start=cend(c);if(overlaps(c.tr,n.start,cend(n),n)){let end=0;for(const y of clips)if(y.tr===c.tr)end=Math.max(end,cend(y));n.start=end}clips.push(n)}
+  else if(main){n.start=c.start+.0005;clips.splice(clips.indexOf(c)+1,0,n);compact()}
+  else{n.start=cend(c);clips.push(n);if(overlaps(n.tr,n.start,cend(n),n))n.tr=newTrack(trOf(c.tr).type).id}
+  sel={k:'c',id:n.id};
+ }
+ else if(a==='freeze'){
+  if(!isVis(m)||m.kind==='image'||onATr(c)||c.freeze){toast('Выбери движущийся кадр видеоклипа');return}
+  const main=isMainC(c),plan=window.miroEdit?.freeze(c,t,clips,main,magnet,cdur,1/pfps);
+  const u=t-c.start,sourceTime=srcAt(c,plan?.sourceLocal??u),fr=mkClip(m,c.tr,t,main);
+  Object.assign(fr,{freeze:true,fd:2,in:sourceTime,out:sourceTime+.05,fit:c.fit,blend:c.blend,tf:clone(c.tf)});
+  if(plan){
+   const right=plan.split?splitClip(c,t):null;if(plan.split&&!right)return;
+   fr.start=plan.start;
+   if(main&&magnet)clips.splice(clips.indexOf(c)+Number(plan.insertAfter),0,fr);
+   else{for(const item of plan.shifts)item.clip.start=item.start;if(right&&plan.rightStart!=null)right.start=plan.rightStart;clips.push(fr)}
+  }else{
+   let left=c;if(u>.03&&u<cdur(c)-.03)splitClip(c,t);else if(u<=.03)left=null;
+   fr.start=left?t-.0002:c.start-.0002;
+   if(main&&magnet)clips.splice(clips.indexOf(left||c)+(left?1:0),0,fr);
+   else{for(const item of clips)if(item.tr===c.tr&&item.start>=t-.001)item.start+=2;clips.push(fr)}
+  }
+  compact();sel={k:'c',id:fr.id};toast('Стоп-кадр 2 с — длину можно тянуть за край');
+ }
+ else if(a==='detach'){if(!hasAud(m)||m.kind!=='video'||onATr(c)){toast('В клипе нет звука');return}const n=clone(c);n.id=uid();n.kf={x:[],y:[],s:[],r:[],o:[],vol:[]};n.ain={t:'none',d:.5};n.aout={t:'none',d:.5};n.mute=false;let tr=window.miroEdit?.detach(c,clips,tracks,cdur);if(tr===undefined)tr=tracks.find(x=>x.type==='audio'&&!x.lock&&!overlaps(x.id,c.start,cend(c)));if(!tr)tr=newTrack('audio');n.tr=tr.id;clips.push(n);c.mute=true;sel={k:'c',id:n.id};toast('Звук отделён на аудиодорожку')}
+ else if(a==='trimL'||a==='trimR'){const n=splitClip(c,t);if(!n)return;const rm=a==='trimL'?c:n;removeTimelineItems([rm],[]);if(a==='trimL'&&!isMainC(n))n.start=c.start;sel={k:'c',id:(a==='trimL'?n:c).id};compact();if(a==='trimL')seek(n.start)}
  push();tl();insp();dirty=true}
 function lkAct(L,ds){const u=lkU(L);L.kf=L.kf||{};const tog=(k,force)=>{const a=L.kf[k]||(L.kf[k]=[]),i=a.findIndex(q=>Math.abs(q.t-u)<KEPS);if(i>=0&&force!==true){const v=kfAt(a,u,0);a.splice(i,1);if(!a.length){if(k==='mix')L.mix=v;else L.p[k]=v;delete L.kf[k]}}else if(i<0)kfSet(a,u,lkv(L,k,u))};
  if(ds.lk)tog(ds.lk);else if('lkall' in ds){const ks=lkKeys(L),allOn=ks.every(k=>(L.kf[k]||[]).some(q=>Math.abs(q.t-u)<KEPS));for(const k of ks)allOn?tog(k):tog(k,true)}
@@ -1039,22 +1134,30 @@ function lkAct(L,ds){const u=lkU(L);L.kf=L.kf||{};const tog=(k,force)=>{const a=
  else if('lkclr' in ds){for(const k in L.kf){const v=kfAt(L.kf[k],u,0);if(k==='mix')L.mix=v;else L.p[k]=v}L.kf={}}
  push();insp();tl();dirty=true}
 // ===== Сборный клип (как «Создать составной клип» в CapCut) =====
-function makeComp(){const{cs,ls}=selItems();let C0=cs.filter(c=>!trLocked(c));if(!C0.length){toast('Выдели клипы (Ctrl+клик или рамкой) — из них соберётся сборный клип');return}
- const L0=ls.filter(L=>!L.full);let t0=Math.min(...C0.map(c=>c.start),...L0.map(L=>L.start)),t1=Math.max(...C0.map(cend),...L0.map(L=>L.start+L.dur));
- const mt=mainTr();if(mt&&C0.some(c=>c.tr===mt.id))for(const c of clips)if(c.tr===mt.id&&!C0.includes(c)&&c.start>=t0-1e-3&&cend(c)<=t1+1e-3)C0.push(c);
+function makeComp(){const{cs,ls}=selItems(),mt=mainTr(),plan=window.miroEdit?.compound?.(clips,cs,ls,mt?.id,cdur,trLocked);
+ const C0=plan?.clips.map(item=>item.source)??cs.filter(c=>!trLocked(c));
+ if(!C0.length){toast('Выдели клипы (Ctrl+клик или рамкой) — из них соберётся сборный клип');return}
+ const L0=plan?.layers.map(item=>item.source)??ls.filter(L=>!L.full);
+ const t0=plan?.start??Math.min(...C0.map(c=>c.start),...L0.map(L=>L.start)),t1=plan?.end??Math.max(...C0.map(cend),...L0.map(L=>L.start+L.dur));
+ if(!plan&&mt&&C0.some(c=>c.tr===mt.id))for(const c of clips)if(c.tr===mt.id&&!C0.includes(c)&&c.start>=t0-1e-3&&cend(c)<=t1+1e-3)C0.push(c);
  const usedTr=tracks.filter(tr=>C0.some(c=>c.tr===tr.id)),ntr=usedTr.map(tr=>Object.assign(clone(tr),{id:uid(),lock:false})),map=Object.fromEntries(usedTr.map((tr,i)=>[tr.id,ntr[i].id]));
- const ncl=C0.map(c=>Object.assign(clone(c),{start:c.start-t0,tr:map[c.tr]})),nly=L0.map(L=>Object.assign(clone(L),{start:L.start-t0}));
+ const ncl=C0.map((c,index)=>Object.assign(clone(c),{start:plan?.clips[index].start??c.start-t0,tr:map[c.tr]})),nly=L0.map((L,index)=>Object.assign(clone(L),{start:plan?.layers[index].start??L.start-t0}));
  const onMain=!!mt&&C0.some(c=>c.tr===mt.id),vt=usedTr.filter(x=>x.type==='video'),topTr=onMain?mt:(vt.length?vt[vt.length-1]:mt);
  let k=1;while([...comps.values()].some(x=>x.name==='Сборный клип '+k))k++;
  const id='cmp_'+uid(),m={id,kind:'comp',name:'Сборный клип '+k,dur:Math.max(.05,t1-t0),comp:{tracks:ntr,clips:ncl,layers:nly},thumbs:[]};comps.set(id,m);
- for(const c of C0)clips.splice(clips.indexOf(c),1);for(const L of L0)layers.splice(layers.indexOf(L),1);
+ removeTimelineItems(C0,L0);
  const n=mkClip(m,topTr.id,t0,onMain);n.tf.s=100;n.fit='cover';n.out=m.dur;if(!onMain&&overlaps(n.tr,t0,t1,n))n.tr=newTrack('video').id;
  clips.push(n);sel={k:'c',id:n.id};msel=new Set(['c:'+n.id]);compact();cleanTracks();push();tl();insp();dirty=true;toast(`«${m.name}»: клипов ${ncl.length}${nly.length?', эффектов '+nly.length:''}. Разобрать — правый клик по клипу`)}
 function unComp(){const c=selClip();const m=c&&med(c.mid);if(!m||m.kind!=='comp'){toast('Выдели сборный клип');return}
- const off=c.start-c.in,a=c.start,b=cend(c),isM=isMainC(c),trm={};clips.splice(clips.indexOf(c),1);const added=[];
- for(const n0 of m.comp.clips){const n=clone(n0);n.id=uid();n.start=n0.start+off;if(cend(n)<=a+1e-3||n.start>=b-1e-3)continue;
+ if(trLocked(c)){toast('Дорожка заблокирована');return}
+ const plan=window.miroEdit?.expandCompound?.(c,m.comp.clips,m.comp.layers,cdur);
+ const off=c.start-c.in,a=c.start,b=cend(c),isM=isMainC(c),trm={};removeTimelineItems([c],[]);const added=[];
+ const children=plan?.clips??m.comp.clips.map(source=>({source,start:source.start+off})).filter(item=>item.start+cdur(item.source)>a+1e-3&&item.start<b-1e-3);
+ for(const {source:n0,start} of children){const n=clone(n0);n.id=uid();n.start=start;
   if(!trm[n0.tr]){const src=m.comp.tracks.find(x=>x.id===n0.tr);trm[n0.tr]=src&&src.main&&isM?c.tr:newTrack(src?src.type:'video').id}n.tr=trm[n0.tr];clips.push(n);added.push(n)}
- const r0=layers.length?Math.max(...layers.map(o=>Number.isFinite(o.row)?o.row:0)):0;m.comp.layers.forEach((L0,i)=>{const L=clone(L0);L.id=uid();L.start=L0.start+off;L.row=r0+1+(Number.isFinite(L0.row)?L0.row:i);layers.push(L)});
+ const r0=layers.length?Math.max(...layers.map(o=>Number.isFinite(o.row)?o.row:0)):0;
+ const effects=plan?.layers??m.comp.layers.map(source=>({source,start:source.start+off}));
+ effects.forEach(({source:L0,start},i)=>{const L=clone(L0);L.id=uid();L.start=start;L.row=r0+1+(Number.isFinite(L0.row)?L0.row:i);layers.push(L)});
  msel=new Set(added.map(x=>'c:'+x.id));sel=added[0]?{k:'c',id:added[0].id}:null;compact();cleanTracks();push();tl();insp();dirty=true;toast('Сборный клип разобран')}
 // ===== Мои пресеты из эффектов =====
 let fxPresets=[];try{fxPresets=(JSON.parse(localStorage.getItem('shaker:fxpresets')||'[]')||[]).filter(p=>p&&Array.isArray(p.layers)).map(p=>({id:String(p.id||uid()),name:String(p.name||'Пресет').slice(0,40),layers:parseLayers(p.layers).map((L,i)=>Object.assign(L,{rel:Math.max(0,+p.layers[i].rel||0)}))})).filter(p=>p.layers.length)}catch(e){fxPresets=[]}
@@ -1071,9 +1174,17 @@ function applyFxPreset(p,at){const r0=layers.length?Math.max(...layers.map(o=>Nu
  if(last){sel={k:'l',id:last.id};msel=new Set(p.layers.length>1?layers.slice(-p.layers.length).map(L=>'l:'+L.id):['l:'+last.id])}push();tl();insp();dirty=true}
 function fxNudge(side,n){const L=selLayer();if(!L||L.full)return;const fq=1/pfps;if(side==='r'){L.dur=Math.max(fq,snapF(L.start+L.dur+n*fq)-L.start)}else{const e2=L.start+L.dur,ns=clamp(snapF(L.start+n*fq),0,e2-fq);L.start=ns;L.dur=e2-ns}dirty=true;push();tl();insp();toast((side==='r'?'Конец':'Начало')+' · '+kadr(Math.round(L.dur*pfps)))}
 function layerAct(a){if(a==='preset'){saveFxPreset();return}const L=selLayer();if(!L)return;const i=layers.indexOf(L),cl=()=>{const c=clone(L);c.id=uid();return c};
- if(a==='del'){layers.splice(i,1);sel=null}else if(a==='up'||a==='down'){normRows(true);const up=a==='up',rs=[...new Set(layers.map(o=>o.row))].sort((x,y)=>x-y),k=rs.indexOf(L.row),nb=rs[k+(up?1:-1)],alone=!layers.some(o=>o!==L&&o.row===L.row);if(nb==null){if(alone){toast(up?'Этот слой и так в самом верхнем ряду':'Этот слой и так в самом нижнем ряду');return}L.row=up?L.row+.5:L.row-.5}else{L.row=nb;if(!rowFree(nb,L))L.row=nb+(up?.5:-.5)}}
+ if(a==='del'){removeTimelineItems([],[L]);sel=null}else if(a==='up'||a==='down'){normRows(true);const up=a==='up',rs=[...new Set(layers.map(o=>o.row))].sort((x,y)=>x-y),k=rs.indexOf(L.row),nb=rs[k+(up?1:-1)],alone=!layers.some(o=>o!==L&&o.row===L.row);if(nb==null){if(alone){toast(up?'Этот слой и так в самом верхнем ряду':'Этот слой и так в самом нижнем ряду');return}L.row=up?L.row+.5:L.row-.5}else{L.row=nb;if(!rowFree(nb,L))L.row=nb+(up?.5:-.5)}}
  else if(a==='dup'){const c=cl();c.full=false;c.start=L.full?0:L.start+L.dur;if(L.full)c.dur=projDur();layers.splice(i+1,0,c);sel={k:'l',id:c.id}}
- else if(a==='split'){if(L.full){L.full=false;L.start=0;L.dur=projDur()}if(!(t>L.start+.02&&t<L.start+L.dur-.02)){toast('Поставь плейхед внутрь слоя');return}const c=cl();c.start=t;c.dur=L.start+L.dur-t;const cut=t-L.start;if(L.kf){const keep={},rest={};for(const k in L.kf){const a=L.kf[k];if(!a.length)continue;const vc=kfAt(a,cut,0);keep[k]=a.filter(q=>q.t<cut-KEPS);rest[k]=a.filter(q=>q.t>cut+KEPS).map(q=>kCopy(q,q.t-cut));if(a.some(q=>q.t<cut)&&a.some(q=>q.t>cut)){const pv=a.filter(q=>q.t<cut).pop();keep[k].push(kCopy(pv,cut));keep[k][keep[k].length-1].v=vc;rest[k].unshift(kCopy(pv,0));rest[k][0].v=vc}}L.kf=keep;c.kf=rest}L.dur=t-L.start;layers.splice(i+1,0,c);sel={k:'l',id:c.id}}
+ else if(a==='split'){
+  const start=L.full?0:L.start,duration=L.full?projDur():L.dur,frame=1/pfps,cut=t-start;
+  if(cut<frame-1e-9||duration-cut<frame-1e-9){toast('Оставь хотя бы один кадр с каждой стороны разреза');return}
+  const c=cl();Object.assign(c,{start:t,dur:duration-cut,full:false});
+  if(L.kf)for(const [key,points] of Object.entries(L.kf)){
+   [L.kf[key],c.kf[key]]=window.miroEdit?.splitKeys(points,cut)??splitKeyframes(points,cut);
+  }
+  Object.assign(L,{start,dur:cut,full:false});layers.splice(i+1,0,c);sel={k:'l',id:c.id};
+ }
  else if(a==='beats'){if(!markers.length){toast('Сначала поставь метки: «Найти биты» или клавиша M');return}let n=0;for(const m of markers){if(layers.some(o=>o.type===L.type&&!o.full&&Math.abs(o.start-m)<.02))continue;const c=cl();c.full=false;c.start=m;if(L.full)c.dur=FX[L.type].d||.5;layers.splice(i+1,0,c);n++}toast(n?`Добавлено слоёв: ${n}`:'На всех метках уже есть такой слой')}
  else if(a==='seed')L.seed=Math.round(Math.random()*1000)/10;else if(a==='fitclip'){const c=clipUnder(t);if(!c){toast('Под плейхедом нет клипа');return}L.full=false;L.start=c.start;L.dur=cdur(c)}else return;push();tl();insp();dirty=true}
 
@@ -1141,7 +1252,7 @@ inspEl.addEventListener('input',e=>{const el=e.target,c=selClip(),L=selLayer();i
  else if(ds.spd){c.speed=Math.round(Math.pow(10,+el.value)*100)/100;$('#o_spd').textContent=c.speed+'x';compact();dirty=true;tl()}
  else if(ds.cv){if(ds.cv==='vol'&&c.kf.vol.length)kfSet(c.kf.vol,u,+el.value);else c[ds.cv]=+el.value;$('#o_'+ds.cv).textContent=fmtN(+el.value);if(ds.cv==='vol')tl()}});
 inspEl.addEventListener('change',e=>{if(e.target.dataset&&e.target.dataset.ez!=null){ezApply(e.target.value);return}const el=e.target,id=el.id,c=selClip(),L=selLayer();
- if(id==='asp2'){setAspect(el.value);return}if(id==='res2'){res=+el.value;setSize();insp();save();return}if(id==='pq2'){pq=el.value;pvS=1;try{localStorage.setItem('shaker:pq',pq)}catch(e){}setSize(true);toast(pq==='auto'?'Превью: авто — при лагах качество само снизится, экспорт всегда полный':'Качество превью: '+(pq==='100'?'полное':pq+'%')+' · экспорт всегда полный');return}if(id==='bg2'){bgMode=el.value;dirty=true;save();return}if(id==='fps2'){pfps=+el.value;seek(snapF(t));tl();save();return}if(id==='pn2'){save();return}
+ if(id==='asp2'){setAspect(el.value);return}if(id==='res2'){res=+el.value;setSize();insp();save();return}if(id==='pq2'){pq=el.value;pvS=1;try{localStorage.setItem('shaker:pq',pq)}catch(e){}setSize(true);toast(pq==='auto'?'Превью: авто — при лагах качество само снизится, экспорт всегда полный':'Качество превью: '+(pq==='100'?'полное':pq+'%')+' · экспорт всегда полный');return}if(id==='bg2'){bgMode=el.value;dirty=true;save();return}if(id==='fps2'){pfps=+el.value;seek(snapF(t));tl();push();return}if(id==='pn2'){save();return}
  if(L){if(id==='lon')L.on=el.checked;else if(id==='lfull'){L.full=el.checked;if(!L.full){L.start=0;L.dur=projDur()}}else if(id==='lenv')L.e=el.value;else if(id==='lst')L.start=Math.max(0,+el.value||0);else if(id==='ldu')L.dur=Math.max(.04,+el.value||.04);push();tl();insp();dirty=true;return}
  if(!c)return;const ds=el.dataset;if(ds.cf)c[ds.cf]=el.value;else if(ds.cb==='pitch')c.pitch=el.checked;else if(ds.cb==='mute')c.mute=el.checked;push();tl();insp();dirty=true});
 inspEl.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.ezq){ezApply(b.dataset.ezq);return}const c=selClip(),ds=b.dataset;if(ds.la){layerAct(ds.la);return}const Ls=selLayer();if(Ls&&(ds.lk||'lkall' in ds||ds.lkn||'lkclr' in ds)){lkAct(Ls,ds);return}if(!c)return;const u=clamp(t-c.start,0,cdur(c));
@@ -1183,7 +1294,7 @@ let wheelT=0;cv.addEventListener('wheel',e=>{const c=selClip();if(!c||!isVis(med
 
 // ===== Верхняя панель, формат, проект =====
 $('#asp').innerHTML=ASP.map(([v,n])=>`<option value="${v}">${n}</option>`).join('');
-function setAspect(v){aspect=v;$('#asp').value=v;setSize();save();if(!sel)insp()}
+function setAspect(v){if(v===aspect)return;aspect=v;$('#asp').value=v;setSize();push();if(!sel)insp()}
 $('#asp').onchange=e=>setAspect(e.target.value);
 $('#fs').innerHTML=ic('fit');
 $('#fs').onclick=()=>{const s=$('#stage');try{(document.fullscreenElement?document.exitFullscreen():s.requestFullscreen()).catch(()=>toast('Полный экран недоступен'))}catch(e){toast('Полный экран недоступен')}};
@@ -1308,6 +1419,179 @@ function closeM(){
  if(modalOpener?.isConnected)modalOpener.focus({preventScroll:true});
  modalOpener=null;
 }
+
+// Only timeline metadata crosses the assistant boundary. The editor validates every mutation again.
+const agentEffectTypes=[...new Set([...FXI.map(item=>item.list[0][0]),'color','vignette','letterbox'])];
+function editBusy(){return !!(drag||exportSetupBusy||sceneBusy||PC.busy||(exporting&&(!PC.job||offx!==PC.job)))}
+function editorContext(){
+ return {
+  revision:revisionToken(),duration:projDur(),fps:pfps,playhead:PC.job?.t0??t,aspect,busy:editBusy(),
+  aspects:ASP.map(([id])=>id),
+  clips:clips.map(clip=>{
+   const kind=med(clip.mid)?.kind||'clip';
+   return {id:clip.id,start:clip.start,duration:cdur(clip),kind,locked:trLocked(clip),muted:clip.mute,selected:msel.has('c:'+clip.id)||selClip()===clip,volumeEditable:!clip.freeze&&['audio','video','comp'].includes(kind)};
+  }),
+  effects:agentEffectTypes.map(type=>({type,name:FX[type].n})),
+ };
+}
+function editTransaction(expected,apply){
+ if(expected!==revisionToken())throw new Error('Проект изменился. Подготовь новый план.');
+ if(editBusy())throw new Error('Дождись завершения текущей операции.');
+ pcStop();pause();
+ const before=snap0(),beforeAspect=aspect,playhead=t,oldSelection=sel,oldMulti=new Set(msel);
+ let result;
+ try{result=apply()}catch(error){
+  if(snap0()!==before){sel=oldSelection;msel=oldMulti;t=playhead;restoreSnap(before)}
+  throw error;
+ }
+ if(!result.changed)return result;
+ if(hi>=0)hist[hi]=before;
+ normRows(true);
+ $('#asp').value=aspect;
+ if(beforeAspect!==aspect)setSize(true);
+ seek(clamp(t,0,projDur()));push();tl();insp();dirty=true;
+ return {...result,undoToken:revisionToken()};
+}
+function addEditorMarker(time){
+ const value=Math.round(time*100)/100;
+ if(markers.some(marker=>Math.abs(marker-value)<.02))return false;
+ markers.push(value);markers.sort((a,b)=>a-b);userMarked=true;return true;
+}
+function addEditorEffect(type,start,duration,params,strength=100){
+ const effect=mkL(type,start,params,duration,'flat');
+ Object.assign(effect,{start,dur:duration,full:false,mix:strength});
+ layers.push(effect);
+}
+const within=(value,min,max)=>Number.isFinite(value)&&value>=min&&value<=max;
+function applyEditorPlan(actions,revision){
+ const duration=projDur(),minimum=1/pfps;
+ if(!Array.isArray(actions)||actions.length<1||actions.length>12)throw new Error('План должен содержать от 1 до 12 действий.');
+ for(const action of actions){
+  if(!action||typeof action!=='object'||Array.isArray(action))throw new Error('В плане есть недопустимое действие.');
+  switch(action.type){
+   case 'set_aspect':if(ASP.some(([id])=>id===action.aspect))continue;break;
+   case 'split':if(typeof action.clipId==='string'&&within(action.time,0,duration))continue;break;
+   case 'add_effect':if(agentEffectTypes.includes(action.effect)&&within(action.start,0,duration-minimum+1e-6)&&within(action.duration,minimum-1e-6,Math.min(30,duration-action.start)+1e-6)&&within(action.strength??100,0,100))continue;break;
+   case 'set_volume':if(typeof action.clipId==='string'&&within(action.volume,0,200))continue;break;
+   case 'set_marker':if(within(action.time,0,duration))continue;break;
+  }
+  throw new Error('План содержит недопустимую команду или параметры.');
+ }
+ return editTransaction(revision,()=>{
+  let changed=0;
+  for(const action of actions){
+   switch(action.type){
+    case 'set_aspect':if(aspect!==action.aspect){aspect=action.aspect;changed++}break;
+    case 'split':{
+     const clip=clipById(action.clipId);
+     if(!clip||trLocked(clip))throw new Error('Клип больше не доступен для разрезания.');
+     if(!splitClip(clip,action.time))throw new Error('Место разреза слишком близко к краю клипа.');
+     changed++;break;
+    }
+    case 'add_effect':addEditorEffect(action.effect,action.start,action.duration,undefined,action.strength??100);changed++;break;
+    case 'set_volume':{
+     const clip=clipById(action.clipId);
+     if(!clip||trLocked(clip)||clip.freeze||!['audio','video','comp'].includes(med(clip.mid)?.kind))throw new Error('Громкость этого клипа недоступна для изменения.');
+     if(clip.vol===action.volume&&clip.kf.vol.every(key=>key.v===action.volume&&!key.phase))break;
+     clip.vol=action.volume;
+     for(const key of clip.kf.vol){key.v=action.volume;delete key.sampled;delete key.phase}
+     changed++;break;
+    }
+    case 'set_marker':if(addEditorMarker(action.time))changed++;break;
+   }
+  }
+  return {changed,summary:changed?`Применено действий: ${changed}`:'Проект уже соответствует плану'};
+ });
+}
+window.miroEditor=Object.freeze({context:editorContext,applyPlan:applyEditorPlan});
+
+function waitUntilAbort(pending,signal){
+ if(!signal)return pending;
+ return new Promise((resolve,reject)=>{
+  const aborted=()=>reject(signal.reason);
+  pending.then(resolve,reject).finally(()=>signal.removeEventListener('abort',aborted));
+  if(signal.aborted)aborted();else signal.addEventListener('abort',aborted,{once:true});
+ });
+}
+const autoEditClipCount=()=>clips.filter(clip=>!onATr(clip)&&isVis(med(clip.mid))&&!med(clip.mid).missing).length;
+async function autoEditCandidates(strategy,selection,signal,report,from,until){
+ if(strategy==='audio'){
+  const clip=selection&&hasAud(med(selection.mid))?selection:beatClips()[0];
+  const source=clip&&med(clip.mid);
+  if(!source)return [];
+  report(.1,'Анализ звука');
+  if(source.audio===null)await waitUntilAbort(analyze(source),signal);
+  signal?.throwIfAborted();
+  return beatsFrom(clip);
+ }
+ if(strategy==='scenes'){
+  const pool=sceneClips(med(selection?.mid)?.kind==='video'?'sel':'main').filter(clip=>clip.start<until&&cend(clip)>from).slice(0,6);
+  const positions=[];
+  for(let index=0;index<pool.length;index++){
+   signal?.throwIfAborted();
+   const clip=pool[index];
+   const start=srcAt(clip,Math.max(0,from-clip.start)),end=srcAt(clip,Math.min(cdur(clip),until-clip.start));
+   const points=await detectScenes(med(clip.mid),sceneSens,p=>report((index+p)/pool.length*.8,'Поиск смен кадров'),{start,end,signal});
+   for(const time of points){if(time>clip.in&&time<clip.out)positions.push(tlOfSrc(clip,time))}
+  }
+  return positions;
+ }
+ return [];
+}
+async function applyAutoEdit(recipe,{signal,onProgress}={}){
+ const revision=revisionToken();
+ if(!autoEditClipCount())throw new Error('Добавь видео или фото на таймлайн.');
+ if(editBusy())throw new Error('Дождись окончания текущей операции.');
+ if(!recipe||!within(recipe.spacing,.1,30)||!Number.isInteger(recipe.maxMarks)||!within(recipe.maxMarks,1,32)||
+    !Array.isArray(recipe.effects)||!recipe.effects.length||recipe.effects.length>8||
+    !recipe.effects.every(effect=>FX[effect.type]&&within(effect.duration,.04,12))||
+    !['even','audio','scenes'].includes(recipe.analysis)||
+    (recipe.aspect&&!ASP.some(([id])=>id===recipe.aspect))||
+    (recipe.fps&&!PFPS.includes(recipe.fps)))throw new Error('Настройки автоэдита недоступны.');
+ const selection=selClip(),duration=projDur();
+ const from=recipe.highlight&&selection?selection.start:0;
+ const until=Math.min(duration,recipe.highlight?from+recipe.highlight:duration);
+ const report=(fraction,message)=>onProgress?.(fraction,message);
+ signal?.throwIfAborted();
+ let positions=[];
+ try{positions=await autoEditCandidates(recipe.analysis,selection,signal,report,from,until)}catch(error){signal?.throwIfAborted()}
+ signal?.throwIfAborted();
+ const cuts=[];
+ const consider=time=>{
+  const point=snapF(time);
+  if(point>=from&&point<until-1/pfps&&(cuts.length===0||point-cuts.at(-1)>=recipe.spacing-1/pfps))cuts.push(point);
+ };
+ for(const time of positions.sort((a,b)=>a-b)){if(cuts.length>=recipe.maxMarks)break;consider(time)}
+ const fallback=recipe.analysis!=='even'&&!cuts.length;
+ if(!cuts.length){
+  for(let point=from;point<until&&cuts.length<recipe.maxMarks;point+=recipe.spacing)consider(point);
+ }
+ if(!cuts.length)throw new Error('Для этого автоэдита нужен отрезок длиннее одного кадра.');
+ report(.9,'Применение автоэдита');
+ return editTransaction(revision,()=>{
+  let changed=0,splits=0;
+  if(recipe.aspect&&recipe.aspect!==aspect){aspect=recipe.aspect;changed++}
+  let index=0;
+  for(const time of cuts){
+   if(addEditorMarker(time))changed++;
+   if(recipe.split){
+    const clip=clips.find(item=>isMainC(item)&&!trLocked(item)&&time-item.start>=1/pfps-1e-9&&cend(item)-time>=1/pfps-1e-9);
+    if(clip&&splitClip(clip,time)){changed++;splits++}
+   }
+   const preset=recipe.effects[index++%recipe.effects.length];
+   const length=Math.min(preset.duration,until-time);
+   if(length>0){addEditorEffect(preset.type,time,length,preset.params);changed++}
+  }
+  if(recipe.fps&&recipe.fps!==pfps){pfps=recipe.fps;changed++}
+  const details=[`Акценты: ${cuts.length}`,splits?`разрезы: ${splits}`:'',fallback?'метки расставлены через равные интервалы':''].filter(Boolean);
+  return {changed,description:details.join(' · ')};
+ });
+}
+window.miroAutoEdits?.attach({
+ getState:()=>({duration:projDur(),clipCount:autoEditClipCount(),audioAvailable:beatClips().length>0,busy:editBusy()}),
+ apply:applyAutoEdit,
+ undo:token=>{if(token!==revisionToken()||hi<=0||editBusy())return false;pcStop();pause();undo();return true},
+});
 // WebView encoding remains available on systems without the native encoder.
 const CAN_LL=IS_APP&&!!(window.shaker&&window.shaker.wOpen)&&typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap!=='undefined';
 let nativeFormats;

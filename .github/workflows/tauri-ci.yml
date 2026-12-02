@@ -47,6 +47,12 @@ jobs:
       - name: Compare the Rust timeline with the browser fallback
         run: node preview-engine/tests/timeline-web.cjs dist/web/preview-engine.wasm
 
+      - name: Test edit commands in the packaged WebAssembly
+        run: node preview-engine/tests/edit-web.cjs dist/web/preview-engine.wasm
+
+      - name: Test assistant proposal and confirmation
+        run: node --test tools/ai-assistant.test.cjs
+
       - name: Show the pinned project toolchain
         run: rustup show active-toolchain
 

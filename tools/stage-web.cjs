@@ -46,7 +46,7 @@ const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
   .replace('<link rel="stylesheet" href="styles.css">',
     '<link rel="stylesheet" href="fonts/fonts.css">\n<link rel="stylesheet" href="styles.css">');
 fs.writeFileSync(path.join(web, 'index.html'), index);
-for (const name of ['styles.css', 'editor.css', 'icon.png']) {
+for (const name of ['styles.css', 'editor.css', 'auto-edits.css', 'icon.png']) {
   fs.copyFileSync(path.join(root, name), path.join(web, name));
 }
 fs.cpSync(path.join(root, 'js'), path.join(web, 'js'), { recursive: true });
