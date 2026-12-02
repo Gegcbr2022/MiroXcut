@@ -356,18 +356,6 @@ input[type=range]{height:18px}
 .p-smear::before{background:repeating-linear-gradient(180deg,rgba(255,255,255,.14) 0 2px,transparent 2px 9px);mask:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent)}
 
 
-/* ===== Окно активации ===== */
-#lic{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:radial-gradient(900px 500px at 30% 10%,rgba(34,211,230,.12),transparent 60%),rgba(6,6,9,.92);backdrop-filter:blur(8px)}
-#lic .lcard{width:min(480px,92vw);background:linear-gradient(160deg,#1b1d24,#15151b);border:1px solid #2b2b36;border-radius:16px;padding:26px 28px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
-#lic .brand{gap:0}#lic .brand i{margin-right:7px}
-#lic h2{margin:14px 0 6px;font-size:20px}
-#lic .lr{color:#ffb4a8;margin:0 0 10px}
-#lic ol{margin:10px 0 14px;padding-left:20px;color:#cfd0d8;line-height:1.7}
-#lic .lmid{display:flex;gap:8px;margin-bottom:10px}
-#lic code{flex:1;display:flex;align-items:center;justify-content:center;font:600 18px/1 ui-monospace,Consolas,monospace;letter-spacing:2px;background:#0f1014;border:1px dashed #3a3a46;border-radius:10px;padding:12px;color:#7ff0fb}
-#lic textarea{width:100%;background:#0f1014;border:1px solid #2b2b36;border-radius:10px;color:var(--ink);font:12px/1.4 ui-monospace,Consolas,monospace;padding:10px;resize:vertical}
-#lic .lact{display:flex;justify-content:flex-end;margin-top:12px}
-#lic .lact .acc{padding:0 22px;min-height:40px}
 
 /* ===== 5.5.9 — новый облик: глубокий графит, неоновый градиент бирюза→фиолет, мягкие свечения.
    Без постоянной анимации (ничего не грузит видеокарту) — только короткие переходы при наведении. ===== */

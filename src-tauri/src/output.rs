@@ -45,6 +45,29 @@ fn lock(state: &OutputState) -> Result<MutexGuard<'_, OutputSession>, String> {
     state.0.lock().map_err(|_| "Доступ к файлу прерван".into())
 }
 
+pub(crate) fn take_pending_export(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
+    let state = app.state::<OutputState>();
+    let mut session = lock(&state)?;
+    let destination = PathBuf::from(path);
+    if session.job.is_some() {
+        return Err("Дождись завершения текущего сохранения".into());
+    }
+    if !destination.is_absolute() || session.pending.as_ref() != Some(&destination) {
+        return Err("Сначала выбери место сохранения".into());
+    }
+    session.pending = None;
+    Ok(destination)
+}
+
+pub(crate) fn register_completed_export(app: &AppHandle, destination: &Path) {
+    let state = app.state::<OutputState>();
+    if let Ok(mut session) = lock(&state) {
+        session.saved.insert(destination.to_path_buf());
+    }
+    app.state::<MediaRegistry>()
+        .grant(app, vec![destination.to_path_buf()]);
+}
+
 fn file_error(error: impl std::fmt::Display) -> String {
     format!("Не удалось записать файл. {error}")
 }
@@ -204,10 +227,8 @@ pub async fn close_output(app: AppHandle) -> Result<OutputResult, String> {
         };
         let size = job.len;
         let destination = job.finish().map_err(file_error)?;
-        session.saved.insert(destination.clone());
         drop(session);
-        app.state::<MediaRegistry>()
-            .grant(&app, vec![destination.clone()]);
+        register_completed_export(&app, &destination);
         Ok(result(
             Some(destination.to_string_lossy().into_owned()),
             Some(size),

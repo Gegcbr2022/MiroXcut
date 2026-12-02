@@ -383,7 +383,7 @@ function compBufs(m){if(!m.bf||m.bf.a.c.width!==W||m.bf.a.c.height!==H)m.bf={a:m
 function renderComp(m,lt){const R=compBufs(m);withScope(m.comp,lt,()=>{composite(R.a,true);let s=R.a,d=R.b;for(const L of lord()){if(!L.on)continue;const k=envL(L,m.dur)*lkv(L,'mix')/100;if(k<=0)continue;RUN[L.type](s,d,t,k,layP(L),L.seed,L);const x=s;s=d;d=x}R.out=s});return R.out}
 function srcOf(c,u){const m=med(c.mid);if(!m||m.missing)return null;if(m.kind==='comp'){const o=renderComp(m,srcAt(c,u));return[o.c,W,H]}if(m.kind==='demo'){reset(Dm.x);demo(Dm.x,srcAt(c,u));return[Dm.c,W,H]}if(m.kind==='image')return m.img?[m.img,m.w,m.h]:null;if(m.kind!=='video')return null;
  const e=elFor(c);if(!e)return thumbAt(m,srcAt(c,u));const el=e.el,want=srcAt(c,u),ok=el.readyState>=2&&el.videoWidth&&!el.seeking;
- if(ok&&(playing||Math.abs(el.currentTime-want)<(exporting?.08:.5/pfps+.003))){if(e.cvT!==el.currentTime&&(!playing||!e.cv||Math.abs(el.currentTime-e.cvT)>.3))cacheFrame(e,el);return[el,el.videoWidth,el.videoHeight]}
+ if(ok&&(playing||Math.abs(el.currentTime-want)<(exporting?.08:.5/pfps+.003))){if(e.cvT!==el.currentTime&&((!playing&&!offx?.native)||!e.cv||Math.abs(el.currentTime-e.cvT)>.3))cacheFrame(e,el);return[el,el.videoWidth,el.videoHeight]}
  if(e.cv&&e.cv.width>2)return[e.cv,e.cv.width,e.cv.height];if(ok){cacheFrame(e,el);return[el,el.videoWidth,el.videoHeight]}return thumbAt(m,want)}
 function drawClip(g,c,u,isMain){const S=srcOf(c,u);if(!S)return;const[src,sw,sh]=S,T=tfAt(c,u);
  if(isMain&&c.fit==='contain'&&bgMode==='blur'){const z=Math.max(W/sw,H/sh)*1.08;g.filter=`blur(${(28*sc2()).toFixed(1)}px) brightness(.62)`;g.setTransform(z,0,0,z,W/2-sw*z/2,H/2-sh*z/2);g.drawImage(src,0,0);reset(g)}
@@ -398,7 +398,7 @@ let pq=(()=>{try{return localStorage.getItem('shaker:pq')||'auto'}catch(e){retur
 let pqForce=0;
 const pqWant=()=>pqForce||(pvLock?1:pq==='auto'?(playing?pvS:1):(+pq||100)/100);
 function aspA(){let a=16/9;if(aspect==='orig'){const c=clips.filter(x=>isMainC(x)).sort((x,y)=>x.start-y.start).map(x=>med(x.mid)).find(m=>m&&m.w&&m.h&&m.kind!=='demo');if(c)a=c.w/c.h}else{const[x,y]=aspect.split(':').map(Number);a=x/y}return a}
-function dimsFor(q){const a=aspA(),r2=Math.max(180,Math.round(res*q/2)*2);return a>=1?[Math.round(r2*a/2)*2,r2]:[r2,Math.round(r2/a/2)*2]}
+function dimsFor(q,resolution=res){const a=aspA(),r2=Math.max(180,Math.round(resolution*q/2)*2);return a>=1?[Math.round(r2*a/2)*2,r2]:[r2,Math.round(r2/a/2)*2]}
 function setSize(light){
  const[nW,nH]=dimsFor(pqWant());if(nW===W&&nH===H&&A)return;W=nW;H=nH;cv.width=W;cv.height=H;A=mkb();B=mkb();C=mkb();T1=mkb();T2=mkb();Dm=mkb();dirty=true;if(!light){genThumbs(DEMO);scheduleCards()}}
 
@@ -1101,22 +1101,104 @@ let expCfg={q:'hq',res:'1080',fps:'30',kbps:'14000',custom:30000};try{Object.ass
 let expPrevRes=0;
 function modal(h,b,acts,wide){$('.mcard').className='mcard'+(wide?' wide':'');$('#mh').textContent=h;$('#mb').innerHTML=b;$('#ma').innerHTML='';for(const[l,fn,cl]of acts){const x=document.createElement('button');x.textContent=l;if(cl)x.className=cl;x.onclick=fn;$('#ma').append(x)}$('#modal').hidden=false}
 const closeM=()=>{if(document.activeElement&&$('#modal').contains(document.activeElement))document.activeElement.blur();$('#modal').hidden=true;const v=$('#mb video');if(v)v.pause()};
-// Качество экспорта (без FFmpeg). «Без потерь» — кадры PNG в MOV, пишутся прямо на диск (только в программе .exe).
+// WebView encoding remains available on systems without the native encoder.
 const CAN_LL=IS_APP&&!!(window.shaker&&window.shaker.wOpen)&&typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap!=='undefined';
-const EXP_Q=()=>[...(HAS_WC?[['hq','Максимальное — визуально без потерь (MP4 H.264, для TikTok)']]:[]),...(CAN_LL?[['lossless','Без потерь, 1 в 1 по пикселям (MOV PNG + PCM, огромный файл)']]:[]),...(MT||HAS_WC?[['std',IS_TAURI?'Обычное — по битрейту (MP4 или WebM)':'Обычное — по битрейту (MP4)']]:[])];
-const QGB={hq:[.3,.45],lossless:[3,6]};
-const hqBps=(w,h,fr)=>Math.round(clamp(w*h*fr*.9,20e6,160e6));// ГБ на минуту для 1080p 30 к/с (зависит от картинки)
-$('#exp').onclick=()=>{if(exporting)return;const QS=EXP_Q();if(!QS.length){toast('В этом окне экспорт видео недоступен');return}pause();ensureCtx();const miss=clips.some(c=>{const m=med(c.mid);return!m||m.missing}),D=projDur();if(!QS.some(x=>x[0]===expCfg.q))expCfg.q=QS[0][0];
- const sz=()=>{const q=$('#eq').value,k=$('#eb').value==='custom'?+$('#ebc').value||0:+$('#eb').value,rs=+$('#er').value,fr=+$('#efp').value,a=W/H,w=a>=1?Math.round(rs*a/2)*2:rs,h=a>=1?rs:Math.round(rs/a/2)*2,f=w*h*fr/(1920*1080*30)*D/60,gb=v=>v>=1?v.toFixed(1)+' ГБ':Math.round(v*1024)+' МБ';
-  $('#eratew').hidden=q!=='std';$('#ebcw').hidden=q!=='std'||$('#eb').value!=='custom';
-  $('#einfo').textContent=q==='std'?`${w}×${h} · ${Math.round(k).toLocaleString('ru-RU')} кбит/с · ≈ ${(k*D/8/1024).toFixed(1)} МБ на ${fmtTC(D)}`:`${w}×${h} · ${fr} к/с · размер ≈ ${gb(QGB[q][0]*f)}–${gb(QGB[q][1]*f)} на ${fmtTC(D)}`;
-  $('#eqh').innerHTML=q==='hq'?'Глазом не отличить от превью: очень высокий битрейт (≈ '+Math.round(hqBps(w,h,fr)/1e6)+' Мбит/с), профиль High, цвет BT.709 как у телефонов. TikTok принимает этот файл — после его пересжатия картинка остаётся максимально чёткой.':q==='lossless'?'Каждый пиксель — точно как в превью (кадры PNG, полный цвет RGB без сжатия), звук PCM без сжатия. Открывается в VLC, DaVinci Resolve, Premiere, After Effects, но не в стандартном плеере Windows, и TikTok такой файл не примет. Нужен для архива и для доработки в другой программе.':(HAS_WC?'Рендер покадровый, как в профессиональных редакторах. Скорость компьютера не влияет на плавность.':'Видео рендерится в реальном времени — не сворачивай окно.')+(CAN_LL?'':' Режим «без потерь» доступен в программе MiroXcut (.exe).');
-  $('#ewarn').hidden=rs<1440};
- modal('Экспорт',`<label class="f"><span>Название</span><input type="text" id="en" value="${esc(pname)}" maxlength="60"></label>${selc('id','eq','Качество',QS,expCfg.q)}<p class="mu" id="eqh" style="margin:-4px 0 10px"></p><div class="g2">${selc('id','er','Разрешение',EXP_RES,String(expCfg.res))}${selc('id','efp','Частота кадров',PFPS.map(v=>[String(v),v+' к/с']),String(expCfg.fps))}</div><div id="eratew">${selc('id','eb','Битрейт',EXP_BR,String(expCfg.kbps))}</div><label class="f" id="ebcw"><span>Свой битрейт, кбит/с</span><input type="number" id="ebc" min="1000" max="150000" step="1000" value="${+expCfg.custom||30000}"></label><p class="mu" id="einfo" style="margin:0 0 6px"></p><p class="mu" style="margin:0">Частоту кадров ставь как у исходника (обычно 30 или 60) — так движение будет самым плавным.</p><p class="hint" id="ewarn" style="margin:6px 0 0;color:#ffcf6b">2K и 4K считаются дольше — это нормально, качество и плавность не пострадают.</p>${miss?'<p style="margin:6px 0 0;color:#ff8a7a">Некоторые файлы не найдены — эти куски будут чёрными.</p>':''}`,[['Отмена',closeM],['Экспорт',startExport,'acc']]);
- for(const id of['eq','er','efp','eb','ebc'])$('#'+id).addEventListener('input',sz);sz()};
-async function startExport(){setName($('#en').value);const q=$('#eq').value,r=+$('#er').value,ebv=$('#eb').value,cus=clamp(+$('#ebc').value||30000,1000,150000);fps=+$('#efp').value;const kbps=ebv==='custom'?cus:+ebv;expCfg={q,res:String(r),fps:String(fps),kbps:ebv,custom:cus};try{localStorage.setItem('shaker:export',JSON.stringify(expCfg))}catch(e){}
- let out=null;if(q==='lossless'&&CAN_LL){try{const pk=await window.shaker.outPick({name:safeName()+'.mov',ext:'mov'});if(!pk||!pk.ok)return;out=pk.path}catch{toast('Не удалось выбрать файл для экспорта');return}}
- expPrevRes=res;pvLock=true;res=r;setSize(true);sel=null;hovL=[];insp();tl();if(out){await exportMov(out);return}const hq=q==='hq',kb=hq?Math.round(hqBps(W,H,fps)/1000):kbps;if(HAS_WC){const r2=await exportOffline(kb,hq);if(r2!=='fallback')return}startRT(Math.min(kb,150000))}
+let nativeFormats;
+let exportSetupBusy=false;
+const noNativeFormats=Object.freeze({mp4:false,mov:false});
+const exportFormat=quality=>quality==='lossless'?'mov':'mp4';
+const legacySupports=quality=>quality==='lossless'?CAN_LL:!!MT||HAS_WC;
+const hqBps=(w,h,fr)=>Math.round(clamp(w*h*fr*.9,20e6,160e6));
+
+function getNativeFormats(){
+ if(!window.shaker?.nativeExportStatus)return Promise.resolve(noNativeFormats);
+ nativeFormats??=window.shaker.nativeExportStatus().then(status=>({mp4:status?.mp4===true,mov:status?.mov===true})).catch(()=>noNativeFormats);
+ return nativeFormats;
+}
+function nativeSupports(status,quality,width,height){
+ return status[exportFormat(quality)]&&width<=3840&&height<=3840&&width*height<=3840*2160;
+}
+function exportOptions(status){
+ return [...(status.mp4||HAS_WC?[['hq','MP4 — высокое качество']]:[]),
+  ...(status.mov||CAN_LL?[['lossless','MOV — без потерь']]:[]),
+  ...(status.mp4||legacySupports('std')?[['std',status.mp4?'MP4 — по битрейту':'MP4 или WebM — по битрейту']]:[])];
+}
+function showExportOptions(status){
+ const options=exportOptions(status);
+ if(!options.length){toast('В этом окне экспорт видео недоступен');return}
+ pause();ensureCtx();
+ const duration=projDur();
+ const missing=clips.some(c=>{const m=med(c.mid);return!m||m.missing});
+ if(!options.some(option=>option[0]===expCfg.q))expCfg.q=options[0][0];
+ modal('Экспорт',`<label class="f"><span>Название</span><input type="text" id="en" value="${esc(pname)}" maxlength="60"></label>${selc('id','eq','Формат и качество',options,expCfg.q)}<p class="mu" id="eqh" style="margin:-4px 0 10px"></p><div class="g2">${selc('id','er','Разрешение',EXP_RES,String(expCfg.res))}${selc('id','efp','Частота кадров',PFPS.map(v=>[String(v),v+' к/с']),String(expCfg.fps))}</div><div id="eratew">${selc('id','eb','Битрейт',EXP_BR,String(expCfg.kbps))}</div><label class="f" id="ebcw"><span>Свой битрейт, кбит/с</span><input type="number" id="ebc" min="1000" max="150000" step="1000" value="${+expCfg.custom||30000}"></label><p class="mu" id="einfo" style="margin:0 0 6px"></p><p class="hint" id="ewarn" style="margin:0;color:#ffcf6b"></p>${missing?'<p style="margin:6px 0 0;color:#ff8a7a">Некоторые файлы не найдены. Их участки в видео будут чёрными.</p>':''}`,[['Отмена',closeM],['Экспорт',()=>startExport(status),'acc']]);
+ const update=()=>{
+  const quality=$('#eq').value;
+  const resolution=+$('#er').value;
+  const frameRate=+$('#efp').value;
+  const custom=$('#eb').value==='custom';
+  const [width,height]=dimsFor(1,resolution);
+  const native=nativeSupports(status,quality,width,height);
+  const kbps=quality==='hq'?Math.round(hqBps(width,height,frameRate)/1000):custom?clamp(+$('#ebc').value||30000,1000,150000):+$('#eb').value;
+  $('#eratew').hidden=quality!=='std';
+  $('#ebcw').hidden=quality!=='std'||!custom;
+  $('#eqh').textContent=quality==='lossless'?'Кадры PNG и звук PCM. Для архива и продолжения монтажа. Файл может занимать несколько гигабайт.':quality==='hq'?'MP4 с высоким битрейтом для публикации и просмотра.':'Задай битрейт, чтобы выбрать баланс размера и качества.';
+  $('#einfo').textContent=`${width}×${height} · ${frameRate} к/с · ${fmtTC(duration)}${quality==='lossless'?'':` · ≈ ${(kbps*duration/8000).toFixed(1)} МБ`}`;
+  $('#ewarn').textContent=!native&&!legacySupports(quality)?'Этот размер кадра недоступен. Уменьши разрешение.':!native&&status[exportFormat(quality)]?'Для этого размера кадра будет использован обычный экспорт.':'';
+  $('#ewarn').hidden=!$('#ewarn').textContent;
+  $('#ma .acc').disabled=!native&&!legacySupports(quality);
+ };
+ for(const id of ['eq','er','efp','eb','ebc'])$('#'+id).addEventListener('input',update);
+ update();
+}
+
+$('#exp').onclick=async()=>{
+ if(exporting||exportSetupBusy)return;
+ exportSetupBusy=true;
+ try{showExportOptions(await getNativeFormats())}finally{exportSetupBusy=false}
+};
+
+async function startExport(status){
+ const quality=$('#eq').value;
+ const resolution=+$('#er').value;
+ const frameRate=+$('#efp').value;
+ const bitrateOption=$('#eb').value;
+ const custom=clamp(+$('#ebc').value||30000,1000,150000);
+ const [width,height]=dimsFor(1,resolution);
+ const options={quality,resolution,frameRate,width,height,bitrateKbps:quality==='hq'?Math.round(hqBps(width,height,frameRate)/1000):bitrateOption==='custom'?custom:+bitrateOption};
+ setName($('#en').value);
+ expCfg={q:quality,res:String(resolution),fps:String(frameRate),kbps:bitrateOption,custom};
+ try{localStorage.setItem('shaker:export',JSON.stringify(expCfg))}catch{}
+ await runExport(options,nativeSupports(status,quality,width,height));
+}
+
+async function runExport(options,useNative){
+ if(exporting||exportSetupBusy)return;
+ exportSetupBusy=true;
+ const {quality,resolution,frameRate,bitrateKbps}=options;
+ const format=exportFormat(quality);
+ let path;
+ const startButton=$('#ma .acc');
+ if(startButton)startButton.disabled=true;
+ try{
+  if(!useNative&&!legacySupports(quality)){toast('Этот формат экспорта недоступен');return}
+  if(useNative||format==='mov'){
+   try{
+    const destination=await window.shaker.outPick({name:`${safeName()}.${format}`,ext:format});
+    if(!destination?.ok)return;
+    path=destination.path;
+   }catch{toast('Не удалось выбрать файл для экспорта');return}
+  }
+  pcStop();pause();
+  fps=frameRate;expPrevRes=res;pvLock=true;res=resolution;setSize(true);sel=null;hovL=[];insp();tl();
+  if(useNative){await exportNative(path,options);return}
+  if(format==='mov'){await exportMov(path);return}
+  if(HAS_WC){const result=await exportOffline(bitrateKbps,quality==='hq');if(result!=='fallback')return}
+  await startRT(Math.min(bitrateKbps,150000));
+ }finally{
+  exportSetupBusy=false;
+  if(startButton?.isConnected)startButton.disabled=false;
+ }
+}
 async function startRT(kbps){const mt=pickMime(Math.min(W,H));if(!mt){restoreRes();closeM();toast('Этот браузер не записывает видео — открой в Chrome или Edge');return}const stream=cv.captureStream(fps);if(xdest)xdest.stream.getAudioTracks().forEach(tr=>stream.addTrack(tr));
  lastExt=mt.includes('mp4')?'mp4':'webm';chunks=[];try{rec=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:kbps*1000,audioBitsPerSecond:320000,videoBitrateMode:'constant'})}catch(e){rec=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:kbps*1000})}rec._mt=mt;rec._kbps=kbps;rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};rec.onstop=done;
  modal('Экспорт…',`<p class="mu" style="margin:0">${W}×${H} · ${fps} к/с · ${kbps.toLocaleString('ru-RU')} кбит/с · ${fmtTC(projDur())}. Не сворачивай окно.</p><div class="prog"><i id="pb"></i></div>`,[['Отмена',cancelExp]]);
@@ -1129,36 +1211,53 @@ async function startRT(kbps){const mt=pickMime(Math.min(W,H));if(!mt){restoreRes
 const HAS_WC=!!(window.VideoEncoder&&window.VideoFrame&&window.AudioEncoder&&window.AudioData);
 let offx=null;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const evt=(el,name,ms)=>new Promise(r=>{let ok=false;const f=()=>{if(ok)return;ok=true;el.removeEventListener(name,f);r()};el.addEventListener(name,f);setTimeout(f,ms)});
+const evt=(el,name,ms,signal)=>new Promise(resolve=>{
+ if(signal?.aborted){resolve();return}
+ const finish=()=>{clearTimeout(timer);el.removeEventListener(name,finish);signal?.removeEventListener('abort',finish);resolve()};
+ const timer=setTimeout(finish,ms);
+ el.addEventListener(name,finish,{once:true});
+ signal?.addEventListener('abort',finish,{once:true});
+});
 const toU8=d=>d instanceof Uint8Array?new Uint8Array(d):ArrayBuffer.isView(d)?new Uint8Array(d.buffer.slice(d.byteOffset,d.byteOffset+d.byteLength)):new Uint8Array(d.slice(0));
 async function pickVCodec(w,h,fr,bps,hq){const mbs=Math.ceil(w/16)*Math.ceil(h/16),rate=mbs*fr;
  const LV=[['28',8192,245760],['2a',8704,522240],['32',22080,589824],['33',36864,983040],['34',36864,2073600],['3c',139264,4177920]],lv=LV.filter(([,f,r])=>mbs<=f&&rate<=r).map(x=>x[0]);
  if(hq)for(const l of lv){const cfg={codec:'avc1.6400'+l,width:w,height:h,framerate:fr,bitrateMode:'quantizer',avc:{format:'avc'},latencyMode:'quality'};try{const r=await VideoEncoder.isConfigSupported(cfg);if(r&&r.supported)return cfg}catch(e){}}
  for(const pr of['6400','4d00','4200'])for(const l of lv)for(const mode of(hq?['variable','constant']:['constant','variable'])){const cfg={codec:'avc1.'+pr+l,width:w,height:h,bitrate:bps,framerate:fr,bitrateMode:mode,avc:{format:'avc'},latencyMode:'quality'};try{const r=await VideoEncoder.isConfigSupported(cfg);if(r&&r.supported)return cfg}catch(e){}}
  return null}
-async function audioBuf(m){if(m.abuf!==undefined)return m.abuf;try{const ab=await(await fetch(m.url)).arrayBuffer();m.abuf=await new OfflineAudioContext(2,1,48000).decodeAudioData(ab)}catch(e){m.abuf=null}return m.abuf}
+async function audioBuf(m,signal){if(m.abuf!==undefined)return m.abuf;try{const ab=await(await fetch(m.url,{signal})).arrayBuffer();const decoded=await new OfflineAudioContext(2,1,48000).decodeAudioData(ab);if(!signal?.aborted)m.abuf=decoded}catch{if(!signal?.aborted)m.abuf=null}return m.abuf}
 // Сведение звука. Скорость без изменения тона — WSOLA (как «Сохранять высоту тона» в CapCut).
 // Все клипы со звуком, включая клипы внутри сборных (их время пересчитывается в общее, звук обрезается окном сборного клипа)
 function audClips(){const out=[];const walk=(cs,trs,off,win,par)=>{for(const c of cs){const m=med(c.mid),tr=trs.find(x=>x.id===c.tr);if(!m||c.freeze||c.mute||(tr&&tr.mute))continue;
   const st=c.start+off,vc=off?Object.assign({},c,{start:st}):c,a=Math.max(st,win[0]),b=Math.min(st+cdur(c),win[1]);if(b<=a)continue;
   if(m.kind==='comp'){walk(m.comp.clips,m.comp.tracks,st-c.in,[a,b],[...par,vc]);continue}
   if(!hasAud(m)||!(c.vol>0||(c.kf.vol&&c.kf.vol.some(k=>k.v>0))))continue;out.push({c:vc,a,b,par})}};walk(clips,tracks,0,[0,1e9],[]);return out}
-async function mixAudio(PD,onp,job){const SR=48000,N=Math.max(1,Math.ceil(PD*SR)),L=new Float32Array(N),R=new Float32Array(N);let any=false;
- const list=audClips();
- for(let k=0;k<list.length;k++){if(job.cancel)throw'cancel';const{c,a:wa,b:wb,par}=list[k],m=med(c.mid);onp(k/list.length);const ab=await audioBuf(m);if(!ab)continue;any=true;
+async function mixAudio(PD,onp,job,list=audClips()){
+ if(!list.length)return null;
+ const SR=48000,N=Math.max(1,Math.round(PD*SR)),L=new Float32Array(N),R=new Float32Array(N);let any=false;
+ let deadline=performance.now()+12;
+ const handoff=()=>{
+  if(job.cancel)throw'cancel';
+  if(performance.now()<deadline)return null;
+  return sleep(0).then(()=>{if(job.cancel)throw'cancel';deadline=performance.now()+12});
+ };
+ for(let k=0;k<list.length;k++){if(job.cancel)throw'cancel';const{c,a:wa,b:wb,par}=list[k],m=med(c.mid);onp(k/list.length);const ab=await audioBuf(m,job.signal);if(job.cancel)throw'cancel';if(!ab)continue;any=true;
   const d0=ab.getChannelData(0),d1=ab.numberOfChannels>1?ab.getChannelData(1):d0,sr=ab.sampleRate,len=ab.length,D=cdur(c),s0=Math.max(0,Math.round(Math.max(c.start,wa)*SR)),s1=Math.min(N,Math.round(Math.min(c.start+D,wb)*SR)),q=sr/SR;
   const stretch=c.pitch!==false&&(!!c.curve||Math.abs(c.speed-1)>1e-3);
-  const gainBuf=new Float32Array(Math.max(1,s1-s0+1));for(let i=s0;i<=s1;i+=64){let g=gainOf(c,i/SR-c.start);for(const pp of par)g*=gainOf(pp,i/SR-pp.start);gainBuf.fill(g,i-s0,Math.min(s1+1,i+64)-s0)}
-  if(!stretch){for(let i=s0;i<s1;i++){const p=srcAt(c,i/SR-c.start)*sr,i0=Math.floor(p),f=p-i0;if(i0<0||i0+1>=len)continue;const g=gainBuf[i-s0];L[i]+=g*(d0[i0]+(d0[i0+1]-d0[i0])*f);R[i]+=g*(d1[i0]+(d1[i0+1]-d1[i0])*f)}}
+  const gainBuf=new Float32Array(Math.max(1,s1-s0+1));for(let i=s0;i<=s1;i+=64){let g=gainOf(c,i/SR-c.start);for(const pp of par)g*=gainOf(pp,i/SR-pp.start);gainBuf.fill(g,i-s0,Math.min(s1+1,i+64)-s0);
+   if((i-s0)%32768===0){const task=handoff();if(task)await task}}
+  if(!stretch){for(let i=s0;i<s1;i++){const p=srcAt(c,i/SR-c.start)*sr,i0=Math.floor(p),f=p-i0;
+   if(i0>=0&&i0+1<len){const g=gainBuf[i-s0];L[i]+=g*(d0[i0]+(d0[i0+1]-d0[i0])*f);R[i]+=g*(d1[i0]+(d1[i0+1]-d1[i0])*f)}
+   if((i-s0)%32768===0){const task=handoff();if(task)await task}}}
   else{const GN=2048,HP=1024,win=new Float32Array(GN);for(let j=0;j<GN;j++)win[j]=.5-.5*Math.cos(2*Math.PI*j/GN);let prev=null;
    const smp=(d,p)=>{const i0=Math.floor(p);if(i0<0||i0+1>=len)return 0;const f=p-i0;return d[i0]+(d[i0+1]-d[i0])*f};
    for(let o=s0-HP;o<s1;o+=HP){let sp=srcAt(c,clamp((o+GN/2)/SR-c.start,0,D))*sr-GN/2*q;
     if(prev!==null){const nat=prev+HP*q;let best=0,bv=-Infinity;for(let dl=-384;dl<=384;dl+=12){let acc=0;for(let j=0;j<GN/2;j+=8){acc+=(smp(d0,sp+dl+j*q)+smp(d1,sp+dl+j*q))*(smp(d0,nat+j*q)+smp(d1,nat+j*q))}if(acc>bv){bv=acc;best=dl}}sp+=best}
     prev=sp;for(let j=0;j<GN;j++){const i=o+j;if(i<s0||i>=s1)continue;const g=gainBuf[i-s0]*win[j],p=sp+j*q;L[i]+=g*smp(d0,p);R[i]+=g*smp(d1,p)}
-    if(((o-s0)/HP|0)%400===0)await sleep(0)}}
+    if((o-s0)%4096===0){const task=handoff();if(task)await task}}}
   await sleep(0)}
  if(!any)return null;
- for(const X of[L,R])for(let i=0;i<N;i++){const x=X[i],a=x<0?-x:x;if(a>.9)X[i]=Math.sign(x)*(.9+.1*Math.tanh((a-.9)/.1))}
+ for(const X of[L,R])for(let i=0;i<N;i++){const x=X[i],a=x<0?-x:x;if(a>.9)X[i]=Math.sign(x)*(.9+.1*Math.tanh((a-.9)/.1));
+  if(i%65536===0){const task=handoff();if(task)await task}}
  return{L,R,SR,N}}
 async function encAudio(mx,job){const br=256000;let conf=null;
  for(const codec of['mp4a.40.2','opus']){const c={codec,sampleRate:mx.SR,numberOfChannels:2,bitrate:br};try{const r=await AudioEncoder.isConfigSupported(c);if(r&&r.supported){conf=c;break}}catch(e){}}
@@ -1169,18 +1268,154 @@ async function encAudio(mx,job){const br=256000;let conf=null;
  await ae.flush();ae.close();if(err)throw err;
  return{codec:conf.codec==='opus'?'opus':'aac',sr:mx.SR,ch:2,cfg,chunks:out,br}}
 // Подготовить все исходники к кадру в момент tt: каждое видео перематывается точно на свой кадр
-async function prepFrame(tt){const need=[];const live=new Set();prepCollect(tt,need,live);
+async function prepFrame(tt,signal){const need=[];const live=new Set();prepCollect(tt,need,live);
  for(const[id,e]of els)if(!e.el.paused)e.el.pause();
- await prepNeed(need)}
+ await prepNeed(need,signal)}
 function prepCollect(tt,need,live){
  for(const tr of tracks){if(tr.type!=='video'||tr.hide)continue;for(const c of clips){if(c.tr!==tr.id)continue;const m=med(c.mid);if(m&&m.kind==='comp'){if(tt>=c.start&&tt<cend(c)){const lt=srcAt(c,tt-c.start);withScope(m.comp,lt,()=>prepCollect(lt,need,live))}continue}if(!m||m.kind!=='video'||m.missing)continue;
   if(tt>=c.start&&tt<cend(c)){const e=elFor(c);if(!e)continue;live.add(c.id);need.push([e,srcAt(c,tt-c.start)])}
   else if(c.start>tt&&c.start-tt<1.2){const e=elFor(c);if(e){live.add(c.id);if(e.g)e.g.gain.value=0}}}}}
-async function prepNeed(need){
+async function prepNeed(need,signal){
  await Promise.all(need.map(async([e,want])=>{const el=e.el;if(e.g)e.g.gain.value=0;el.muted=true;
-  if(el.readyState<1)await evt(el,'loadedmetadata',10000);const du=isFinite(el.duration)?el.duration:1e9,x=clamp(want+.001,0,Math.max(0,du-.002));
-  if(Math.abs(el.currentTime-x)>.0005||el.readyState<2){el.currentTime=x;await evt(el,'seeked',10000)}
-  if(el.readyState<2)await evt(el,'loadeddata',4000)}))}
+  if(el.readyState<1)await evt(el,'loadedmetadata',10000,signal);if(signal?.aborted)return;
+  const du=isFinite(el.duration)?el.duration:1e9,x=clamp(want+.001,0,Math.max(0,du-.002));
+  if(Math.abs(el.currentTime-x)>.0005||el.readyState<2){el.currentTime=x;await evt(el,'seeked',10000,signal)}
+  if(!signal?.aborted&&el.readyState<2)await evt(el,'loadeddata',4000,signal)}))}
+
+async function sendNativeAudio(mix,job,send){
+ const samplesPerBlock=1<<18;
+ const pcm16=sample=>Math.round(clamp(sample,-1,1)*(sample<0?32768:32767));
+ for(let index=0;index<mix.N;index+=samplesPerBlock){
+  if(job.cancel)throw'cancel';
+  const count=Math.min(samplesPerBlock,mix.N-index);
+  const block=new ArrayBuffer(count*4);
+  const samples=new DataView(block);
+  for(let frame=0;frame<count;frame++){
+   samples.setInt16(frame*4,pcm16(mix.L[index+frame]),true);
+   samples.setInt16(frame*4+2,pcm16(mix.R[index+frame]),true);
+  }
+  await send(block);
+ }
+}
+
+function directExportSource(width,height,duration,frameRate){
+ if(clips.length!==1||layers.length)return null;
+ const clip=clips[0],source=med(clip.mid),track=trOf(clip.tr);
+ if(source?.kind!=='video'||source.missing||!source.path||!source.w||!source.h||!track?.main||track.type!=='video'||track.hide)return null;
+ if(clip.start!==0||clip.freeze||clip.speed!==1||clip.curve||clip.pitch!==true||clip.fit!=='cover'||clip.blend!=='source-over')return null;
+ if(!Number.isFinite(clip.in)||!Number.isFinite(clip.out)||clip.in<0||clip.out>source.dur+.001||clip.out<=clip.in)return null;
+ if(Math.abs(clip.out-clip.in-duration)>.5/frameRate+1e-6)return null;
+ if(clip.ain.t!=='none'||clip.aout.t!=='none'||clip.fin!==0||clip.fout!==0||clip.vol!==100)return null;
+ if(clip.tf.x!==0||clip.tf.y!==0||clip.tf.s!==100||clip.tf.r!==0||clip.tf.o!==100||Object.values(clip.kf).some(keys=>keys.length))return null;
+ if(Math.abs(width-height*source.w/source.h)>1||Math.abs(height-width*source.h/source.w)>1)return null;
+ return {inputPath:source.path,startSeconds:clip.in,durationSeconds:duration,hasAudio:!clip.mute&&!track.mute};
+}
+
+async function exportNative(path,options){
+ const sh=window.shaker;
+ const {quality,frameRate,bitrateKbps}=options;
+ const format=exportFormat(quality);
+ const width=W,height=H;
+ const frameCount=Math.max(1,Math.round(projDur()*frameRate));
+ const duration=frameCount/frameRate;
+ const direct=sh.nativeExportDirect?directExportSource(width,height,duration,frameRate):null;
+ const sources=audClips();
+ const used=new Set(sources.map(({c})=>c.mid));
+ const previousTime=t;
+ const controller=new AbortController();
+ const job=offx={cancel:false,native:true,signal:controller.signal};
+ let opened=false,committed=false,stopRequest,unlistenProgress;
+ const stop=()=>stopRequest??=sh.nativeExportCancel().catch(()=>{});
+ job.requestCancel=()=>{
+  if(job.cancel)return;
+  job.cancel=true;
+  controller.abort();
+  const button=$('#ma button');if(button)button.disabled=true;
+  const message=$('#xst');if(message)message.textContent='Останавливаю…';
+  if(opened)void stop();
+ };
+ const check=()=>{if(job.cancel)throw'cancel'};
+ const displayProgress=(fraction,message)=>{
+  const progress=$('#native-export-progress');
+  if(job.cancel||!progress)return;
+  const percent=Math.round(clamp(fraction,0,1)*100);
+  progress.setAttribute('aria-valuenow',String(percent));
+  $('#pb').style.width=`${percent}%`;
+  $('#xst').textContent=message;
+ };
+ exporting=true;
+ modal('Экспорт…',`<p class="mu" style="margin:0">${format.toUpperCase()} · ${width}×${height} · ${frameRate} к/с · ${fmtTC(duration)}</p><div class="prog" id="native-export-progress" role="progressbar" aria-label="Экспорт видео" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"><i id="pb"></i></div><p class="mu" id="xst" style="margin:6px 0 0">Подготовка…</p>`,[['Отмена',job.requestCancel]]);
+ try{
+  const config={path,width,height,fps:frameRate,format,bitrateKbps};
+  let result;
+  if(direct){
+   displayProgress(0,'Сохраняю видео…');
+   unlistenProgress=await sh.onNativeExportProgress?.(fraction=>{
+    if(Number.isFinite(fraction))displayProgress(fraction,fraction<.98?'Сохраняю видео…':'Завершаю запись…');
+   }).catch(()=>{});
+   check();
+   opened=true;
+   result=await sh.nativeExportDirect({...config,...direct});
+  }else{
+   displayProgress(0,'Свожу звук…');
+   let mix=await mixAudio(duration,progress=>displayProgress(progress*.04,'Свожу звук…'),job,sources);
+   check();
+   await sh.nativeExportBegin({...config,hasAudio:!!mix});
+   opened=true;
+   check();
+   if(mix){displayProgress(.04,'Подготавливаю звуковую дорожку…');await sendNativeAudio(mix,job,sh.nativeExportAudio);mix=null}
+   check();
+   await sh.nativeExportStartVideo();
+   let lastUi=0,pendingFrame=null;
+   const start=performance.now();
+   const drain=async()=>{
+    const failure=await pendingFrame;
+    if(failure)throw failure.error;
+   };
+   for(let index=0;index<frameCount;index++){
+    check();
+    t=index/frameRate;
+    await prepFrame(t,job.signal);
+    check();
+    const frame=render(true);
+    const pixels=frame.getContext('2d').getImageData(0,0,width,height).data;
+    // At most one frame is being written while the next one is prepared.
+    if(pendingFrame)await drain();
+    check();
+    pendingFrame=sh.nativeExportFrame(pixels.buffer).then(()=>null,error=>({error}));
+    const now=performance.now();
+    if(now-lastUi>=160||index===frameCount-1){
+     lastUi=now;
+     const renderRate=Math.max(.01,(index+1)*1000/Math.max(1,now-start));
+     const seconds=Math.round((frameCount-index-1)/renderRate);
+     const remaining=seconds>=60?`${Math.floor(seconds/60)} мин ${p2(seconds%60)} с`:`${seconds} с`;
+     displayProgress(.05+.92*(index+1)/frameCount,`Кадр ${index+1} из ${frameCount} · осталось ≈ ${remaining}`);
+    }
+   }
+   if(pendingFrame)await drain();
+   check();
+   displayProgress(.98,'Завершаю запись…');
+   result=await sh.nativeExportFinish();
+  }
+  if(!result?.ok)throw new Error('Файл не удалось сохранить');
+  committed=true;
+  lastBlob=null;lastPath=result.path;lastExt=format;
+  const size=(result.size/1048576).toFixed(1);
+  const playback=format==='mp4'?`<video controls playsinline crossorigin="anonymous" src="${esc(sh.mediaUrl(result.path))}"></video>`:'';
+  modal('Готово',`${playback}<p class="mu" id="dlmsg" style="overflow-wrap:anywhere">Сохранено: ${esc(result.path)}</p><p class="mu">${width}×${height} · ${frameRate} к/с · ${size} МБ</p>`,[['Закрыть',closeM],['Показать в папке',()=>sh.showInFolder(result.path).catch(()=>toast('Не удалось открыть папку')),'acc']]);
+ }catch(error){
+  if(job.cancel||error==='cancel'){closeM();toast('Экспорт отменён');return}
+  const actions=[['Закрыть',closeM]];
+  if(legacySupports(quality))actions.push(['Повторить другим способом',()=>runExport(options,false),'acc']);
+  modal('Экспорт не удался',`<p class="mu">Не получилось сохранить ${format.toUpperCase()}.</p><details><summary>Подробности</summary><pre class="mu" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(error?.message||error).slice(-1200))}</pre></details>`,actions);
+ }finally{
+  try{await unlistenProgress?.()}catch{}
+  if(opened&&!committed)await stop();
+  offx=null;exporting=false;t=committed?0:previousTime;dirty=true;restoreRes();updPH();
+  for(const m of media)if(used.has(m.id))delete m.abuf;
+ }
+}
+
 // Кадр холста → YUV 4:2:0, BT.709, ограниченный диапазон (16–235) — стандарт для TikTok, телефонов и плееров.
 // Так цвета на любом устройстве совпадают с тем, что в превью (без блёклости и пересвета).
 let YB=null;
@@ -1264,21 +1499,6 @@ if(IS_APP){dl={save:async({filename,data})=>{
 else if(window.claude&&window.claude.use)window.claude.use('downloads').then(x=>{dl=x}).catch(()=>{});
 
 // для автопроверок: перейти к времени и отрисовать кадр
-// ===== Активация (только в программе .exe): ключ делается под код этого компьютера =====
-let licLock=false;
-function licShow(st){let el=$('#lic');const app0=document.querySelector('.app');
- if(!st||st.ok){licLock=false;if(el)el.remove();if(app0)app0.inert=false;return}
- licLock=true;pause();if(app0)app0.inert=true;if(!el){el=document.createElement('div');el.id='lic';document.body.appendChild(el)}
- const ct=st.contact?`<b>${esc(st.contact)}</b>`:'продавцу в Telegram';
- el.innerHTML=`<div class="lcard"><div class="brand"><i></i>Miro<b>X</b>cut</div><h2>Активация</h2>${st.reason?`<p class="lr">${esc(st.reason)}</p>`:''}
-  <ol><li>Скопируй код этого компьютера</li><li>Отправь его ${ct} — получишь ключ</li><li>Вставь ключ ниже и нажми «Активировать»</li></ol>
-  <div class="lmid"><code>${esc(st.machine||'')}</code><button id="lcp">Копировать</button></div>
-  <textarea id="lkey" rows="3" placeholder="MXC-…" spellcheck="false"></textarea><div class="lact"><button class="acc" id="lgo">Активировать</button></div></div>`;
- $('#lcp').onclick=()=>{window.shaker.copyText(st.machine||'');const b=$('#lcp');b.textContent='Скопировано ✓';setTimeout(()=>{if(b.isConnected)b.textContent='Копировать'},1800)};
- $('#lgo').onclick=async()=>{const v=$('#lkey').value,r=await window.shaker.licActivate(v);if(r&&r.ok){licShow(r);toast('MiroXcut активирован'+(r.name?' — '+r.name:''))}else{licShow(r);$('#lkey').value=v}}}
-if(IS_APP&&window.shaker.licStatus){window.shaker.licStatus().then(licShow).catch(()=>{});
- // ключи бывают на часы и минуты — срок проверяется и во время работы, раз в 20 секунд
- setInterval(()=>{if(licLock)return;window.shaker.licStatus().then(st=>{if(st&&!st.ok){if(exporting)try{cancelExp()}catch(e){}licShow(st)}}).catch(()=>{})},20000)}
 window.shakerTest={scenes:async(sv)=>{const o={};for(const m of media)if(m.kind==='video'){m.scn={};o[m.name]=await detectScenes(m,sv==null?sceneSens:sv,null)}return o},seek:x=>{pause();seek(x)},frame:()=>{render();return cv.toDataURL('image/png')},t:()=>t,blob:()=>lastBlob,fx:(type,start,over,d)=>{const L=mkL(type,start,over,d);layers.push(L);dirty=true;return L.id},clear:()=>{layers=[];dirty=true},clips:()=>clips.map(c=>({start:c.start,dur:cdur(c)})),clipSet:o=>{Object.assign(clips[0],o);dirty=true},sx:(start,dur)=>{const L=mkL('sxs',start,{chain:JSON.parse(JSON.stringify(SX_BUILTIN[0])),blur:.6},dur);L.dur=dur;layers.push(L);dirty=true},codec:(w,h,f,b)=>pickVCodec(w,h,f,b),layers:()=>layers.map(L=>[L.type,L.row,+L.start.toFixed(2)]),zoom:v=>setZoom(v)};
 
 // ===== Горячие клавиши (переназначаются в окне «Клавиши») =====
@@ -1349,7 +1569,7 @@ function keysUI(){keyCap=null;modal('Горячие клавиши',`<input type
 function renderKeys(){const box=$('#klist');if(!box)return;const q=(($('#ksearch')||{}).value||'').toLowerCase().trim();let h='',g='';for(const a of allActions()){if(a.hidden)continue;if(q&&!a.name.toLowerCase().includes(q))continue;if(a.grp!==g){g=a.grp;h+=`<h4>${esc(g)}</h4>`}const bs=bindsOf(a),cap=keyCap===a.id;h+=`<div class="krow${cap?' cap':''}"><span>${esc(a.name)}</span><span class="kb">${bs.map(c=>`<kbd>${esc(pretty(c))}<button data-kx="${esc(a.id)}" data-kc="${esc(c)}" aria-label="Убрать ${esc(pretty(c))}">×</button></kbd>`).join('')}${cap?'<em>Нажми клавишу…</em>':''}</span><button data-kadd="${esc(a.id)}">${cap?'Отмена':'Назначить'}</button></div>`}box.innerHTML=h||'<p class="mu">Ничего не найдено</p>'}
 $('#mb').addEventListener('click',e=>{const ad=e.target.closest('[data-kadd]');if(ad){keyCap=keyCap===ad.dataset.kadd?null:ad.dataset.kadd;renderKeys();return}const kx=e.target.closest('[data-kx]');if(kx){const id=kx.dataset.kx,a=allActions().find(x=>x.id===id);kmap[id]=bindsOf(a).filter(x=>x!==kx.dataset.kc);saveKeys();buildTbar();renderKeys()}});
 addEventListener('keydown',e=>{
- if(licLock)return;
+ if(offx?.native&&e.code==='Escape'){e.preventDefault();offx.requestCancel();return}
  if(keyCap){e.preventDefault();e.stopPropagation();if(e.code==='Escape'){keyCap=null;renderKeys();return}const c=comboOf(e);if(!c)return;assignKey(keyCap,c);keyCap=null;renderKeys();return}
  if(!cmenu.hidden&&e.code==='Escape'){hideMenu();return}
  if(!$('#modal').hidden)return;

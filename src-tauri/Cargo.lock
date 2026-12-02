@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "miroxcut"
-version = "5.7.0-preview.2"
+version = "5.7.0"
 dependencies = [
  "base64 0.22.1",
  "dunce",

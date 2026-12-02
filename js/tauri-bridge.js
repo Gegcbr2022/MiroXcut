@@ -1,6 +1,6 @@
 'use strict';
 
-// Keep the editor's desktop API shared with Electron during the migration.
+// Native operations used by the desktop editor.
 (() => {
   const tauri = window.__TAURI__;
   if (!tauri?.core || window.shaker) return;
@@ -96,5 +96,14 @@
     wPatch: (offset, data) => invoke('patch_chunk', data, {headers: {'x-mxc-offset': String(offset)}}),
     wClose: () => invoke('close_output'),
     wAbort: () => invoke('abort_output'),
+    nativeExportStatus: () => invoke('native_export_status'),
+    onNativeExportProgress: (listener) => tauri.event.listen('miroxcut:native-export-progress', ({payload}) => listener(payload.fraction)),
+    nativeExportDirect: (options) => invoke('native_export_direct', options),
+    nativeExportBegin: (options) => invoke('native_export_begin', options),
+    nativeExportAudio: (block) => invoke('native_export_audio', block),
+    nativeExportStartVideo: () => invoke('native_export_start_video'),
+    nativeExportFrame: (pixels) => invoke('native_export_frame', pixels),
+    nativeExportFinish: () => invoke('native_export_finish'),
+    nativeExportCancel: () => invoke('native_export_cancel'),
   });
 })();

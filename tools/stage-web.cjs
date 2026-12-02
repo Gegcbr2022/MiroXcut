@@ -32,7 +32,6 @@ const fontRules = fonts.map(([packageName, stylesheet, family]) => {
 
 fs.writeFileSync(path.join(fontsDirectory, 'fonts.css'), `${fontRules.join('\n\n')}\n`);
 const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
-  .replace('<title>MiroXcut Test — видеоредактор</title>', '<title>MiroXcut Preview — видеоредактор</title>')
   .replace(/^<link\b[^\n]*https:\/\/fonts\.googleapis\.com[^\n]*\r?\n/gm, '')
   .replace('<link rel="stylesheet" href="styles.css">',
     '<link rel="stylesheet" href="fonts/fonts.css">\n<link rel="stylesheet" href="styles.css">');

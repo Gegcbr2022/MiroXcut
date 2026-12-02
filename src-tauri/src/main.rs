@@ -4,6 +4,7 @@ mod ai;
 mod audio;
 mod iso_audio;
 mod media;
+mod native_export;
 mod output;
 
 use tauri::{DragDropEvent, Emitter, Manager, WebviewEvent};
@@ -21,6 +22,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(ai::AiState::default())
         .manage(output::OutputState::default())
+        .manage(native_export::NativeExportState::default())
         .setup(|app| {
             let registry = media::MediaRegistry::load(app.handle())?;
             app.manage(registry);
@@ -52,12 +54,25 @@ fn main() {
             output::close_output,
             output::abort_output,
             output::reveal_output,
+            native_export::native_export_status,
+            native_export::native_export_direct,
+            native_export::native_export_begin,
+            native_export::native_export_audio,
+            native_export::native_export_start_video,
+            native_export::native_export_frame,
+            native_export::native_export_finish,
+            native_export::native_export_cancel,
             ai::ai_status,
             ai::ai_sign_in,
             ai::ai_cancel_sign_in,
             ai::ai_sign_out,
             ai::ai_suggest,
         ])
-        .run(tauri::generate_context!())
-        .expect("MiroXcut could not open its desktop window");
+        .build(tauri::generate_context!())
+        .expect("MiroXcut could not open its desktop window")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                native_export::cancel_on_exit(app);
+            }
+        });
 }
