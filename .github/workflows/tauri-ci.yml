@@ -44,8 +44,14 @@ jobs:
       - name: Stage web assets
         run: npm run web:build
 
+      - name: Compare the Rust timeline with the browser fallback
+        run: node preview-engine/tests/timeline-web.cjs dist/web/preview-engine.wasm
+
       - name: Show the pinned project toolchain
         run: rustup show active-toolchain
+
+      - name: Test the Rust preview engine on the host
+        run: cargo test --locked --manifest-path preview-engine/Cargo.toml --target-dir dist/preview-engine-target
 
       - name: Run Rust tests with locked dependencies
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml

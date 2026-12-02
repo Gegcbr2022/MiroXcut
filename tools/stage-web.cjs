@@ -2,9 +2,19 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {execFileSync} = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const web = path.join(root, 'dist', 'web');
+const target = 'wasm32-unknown-unknown';
+const targetDirectory = path.join(root, 'dist', 'preview-engine-target');
+execFileSync('cargo', [
+  'build', '--locked', '--release',
+  '--target', target,
+  '--manifest-path', path.join(root, 'preview-engine', 'Cargo.toml'),
+  '--target-dir', targetDirectory,
+], {cwd: root, stdio: 'inherit'});
+
 const fontsDirectory = path.join(web, 'fonts');
 const fontFiles = path.join(fontsDirectory, 'files');
 fs.mkdirSync(fontFiles, { recursive: true });
@@ -40,4 +50,9 @@ for (const name of ['styles.css', 'editor.css', 'icon.png']) {
   fs.copyFileSync(path.join(root, name), path.join(web, name));
 }
 fs.cpSync(path.join(root, 'js'), path.join(web, 'js'), { recursive: true });
-console.log('Editor files and fonts are ready in dist/web.');
+
+fs.copyFileSync(
+  path.join(targetDirectory, target, 'release', 'preview_engine.wasm'),
+  path.join(web, 'preview-engine.wasm'),
+);
+console.log('Editor files, fonts and the Rust preview engine are ready in dist/web.');
