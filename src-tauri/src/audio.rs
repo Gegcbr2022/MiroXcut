@@ -1,9 +1,12 @@
+use crate::iso_audio::{read_edit, IsoAudioEdit};
 use crate::media::MediaRegistry;
 use std::fs::File;
+use std::ops::Range;
 use std::path::Path;
 use symphonia::core::audio::{Audio, GenericAudioBufferRef};
 use symphonia::core::formats::{probe::Hint, TrackType};
 use symphonia::core::io::MediaSourceStream;
+use symphonia::core::units::TimeBase;
 use tauri::{ipc::Response, AppHandle, Manager};
 
 const WINDOWS_PER_SECOND: u32 = 100;
@@ -119,6 +122,7 @@ impl Analyzer {
     fn push_packet(
         &mut self,
         audio: GenericAudioBufferRef<'_>,
+        frames: Range<usize>,
         scratch: &mut Vec<f32>,
     ) -> Result<(), String> {
         if audio.spec().rate() != self.sample_rate {
@@ -131,21 +135,21 @@ impl Analyzer {
         // AAC, MP3 and Vorbis already expose float planes. Avoid copying their samples.
         match (&audio, channels) {
             (GenericAudioBufferRef::F32(buffer), 1) => {
-                for &sample in buffer.plane(0).ok_or("Звуковой канал отсутствует")?
-                {
+                let samples = buffer.plane(0).ok_or("Звуковой канал отсутствует")?;
+                for &sample in &samples[frames] {
                     self.push_checked(f64::from(sample))?;
                 }
             }
             (GenericAudioBufferRef::F32(buffer), channels) if channels >= 2 => {
                 let left = buffer.plane(0).ok_or("Левый звуковой канал отсутствует")?;
                 let right = buffer.plane(1).ok_or("Правый звуковой канал отсутствует")?;
-                for (&left, &right) in left.iter().zip(right) {
+                for (&left, &right) in left[frames.clone()].iter().zip(&right[frames]) {
                     self.push_checked((f64::from(left) + f64::from(right)) * 0.5)?;
                 }
             }
             _ => {
                 // Reuse one packet-sized buffer for integer samples or multichannel audio.
-                audio.copy_to_vec_interleaved(scratch);
+                audio.slice(frames).copy_to_vec_interleaved(scratch);
                 self.push_interleaved(scratch, channels)?;
             }
         }
@@ -183,6 +187,40 @@ fn decode_error(error: impl std::fmt::Display) -> String {
     format!("Нативный анализ звука недоступен. {error}")
 }
 
+fn to_samples(ticks: u64, time_base: TimeBase, sample_rate: u32) -> Result<u64, String> {
+    let numerator = u128::from(ticks) * u128::from(time_base.numer.get()) * u128::from(sample_rate);
+    let denominator = u128::from(time_base.denom.get());
+    u64::try_from((numerator + denominator / 2) / denominator)
+        .map_err(|_| "Длительность звуковой дорожки превышает допустимую".into())
+}
+
+fn edit_sample_range(
+    edit: &IsoAudioEdit,
+    time_base: TimeBase,
+    sample_rate: u32,
+) -> Result<Range<u64>, String> {
+    let movie_time_base =
+        TimeBase::try_from_recip(edit.movie_timescale).ok_or("Неверная шкала времени MP4")?;
+    let start = to_samples(edit.media_start, time_base, sample_rate)?;
+    let len = to_samples(edit.segment_duration, movie_time_base, sample_rate)?;
+    let end = start
+        .checked_add(len)
+        .ok_or("Длительность звуковой дорожки превышает допустимую")?;
+    Ok(start..end)
+}
+
+fn packet_sample_range(packet: Range<u64>, edit: Option<&Range<u64>>) -> Range<usize> {
+    if let Some(edit) = edit {
+        let from = edit.start.max(packet.start);
+        let to = edit.end.min(packet.end);
+        if from < to {
+            return (from - packet.start) as usize..(to - packet.start) as usize;
+        }
+        return 0..0;
+    }
+    0..(packet.end - packet.start) as usize
+}
+
 fn analyze_file(path: &Path) -> Result<Option<Analysis>, String> {
     let file = File::open(path).map_err(decode_error)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
@@ -210,6 +248,14 @@ fn analyze_file(path: &Path) -> Result<Option<Analysis>, String> {
         };
     };
     let track_id = track.id;
+    let time_base = track.time_base;
+    // Symphonia 0.6 parses MP4 edit lists but does not apply them to the packets.
+    // Read the edit and trim decoded samples so AAC priming does not shift markers.
+    let iso_edit = if format.format_info().short_name == "isomp4" {
+        read_edit(path, track_id)?
+    } else {
+        None
+    };
     let wav_frames = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
@@ -226,6 +272,7 @@ fn analyze_file(path: &Path) -> Result<Option<Analysis>, String> {
     let mut analyzer = None;
     let mut scratch = Vec::new();
     let mut decoded_frames = 0u64;
+    let mut edit_range = None;
     while let Some(packet) = format.next_packet().map_err(decode_error)? {
         if packet.track_id != track_id {
             continue;
@@ -236,13 +283,40 @@ fn analyze_file(path: &Path) -> Result<Option<Analysis>, String> {
         }
         let analyzer = match &mut analyzer {
             Some(analyzer) => analyzer,
-            empty => empty.insert(Analyzer::new(audio.spec().rate())?),
+            empty => {
+                let sample_rate = audio.spec().rate();
+                if let Some(edit) = &iso_edit {
+                    let time_base =
+                        time_base.ok_or("Шкала времени звуковой дорожки отсутствует")?;
+                    edit_range = Some(edit_sample_range(edit, time_base, sample_rate)?);
+                }
+                empty.insert(Analyzer::new(sample_rate)?)
+            }
         };
+        let packet_start = decoded_frames;
         decoded_frames += audio.frames() as u64;
-        analyzer.push_packet(audio, &mut scratch)?;
+        let frames = packet_sample_range(packet_start..decoded_frames, edit_range.as_ref());
+        if !frames.is_empty() {
+            analyzer.push_packet(audio, frames, &mut scratch)?;
+        }
+        if edit_range
+            .as_ref()
+            .is_some_and(|range| range.end <= decoded_frames)
+        {
+            break;
+        }
     }
     if decoded_frames == 0 || wav_frames.is_some_and(|expected| expected != decoded_frames) {
         return Err("Звуковая дорожка неполная или повреждена".into());
+    }
+    if let (Some(range), Some(analyzer)) = (&edit_range, &analyzer) {
+        // Movie timescales can round the end by one tick. Accept a sub-window difference.
+        if range.start >= decoded_frames
+            || range.end.saturating_sub(decoded_frames)
+                > u64::from(analyzer.sample_rate / WINDOWS_PER_SECOND)
+        {
+            return Err("Звуковая дорожка MP4 закончилась раньше указанного интервала".into());
+        }
     }
     Ok(analyzer.and_then(Analyzer::finish))
 }
@@ -333,6 +407,28 @@ mod tests {
             .unwrap();
         let result = analyzer.finish().unwrap();
         assert_eq!(result.peaks, [0.25]);
+    }
+
+    #[test]
+    fn trims_aac_priming_and_trailing_padding_using_the_two_timescales() {
+        let edit = IsoAudioEdit {
+            media_start: 1_024,
+            segment_duration: 8_000,
+            movie_timescale: 1_000,
+        };
+        let range =
+            edit_sample_range(&edit, TimeBase::try_from_recip(48_000).unwrap(), 48_000).unwrap();
+        assert_eq!(range, 1_024..385_024);
+        assert_eq!(packet_sample_range(0..1_024, Some(&range)), 0..0);
+        assert_eq!(packet_sample_range(512..1_536, Some(&range)), 512..1_024);
+        assert_eq!(packet_sample_range(1_024..2_048, Some(&range)), 0..1_024);
+        assert_eq!(
+            packet_sample_range(384_000..385_024, Some(&range)),
+            0..1_024
+        );
+        assert_eq!(packet_sample_range(384_512..385_536, Some(&range)), 0..512);
+        assert_eq!(packet_sample_range(385_024..386_048, Some(&range)), 0..0);
+        assert_eq!(packet_sample_range(1_024..2_048, None), 0..1_024);
     }
 
     #[test]

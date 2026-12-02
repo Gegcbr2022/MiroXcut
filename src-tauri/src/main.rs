@@ -2,6 +2,7 @@
 
 mod ai;
 mod audio;
+mod iso_audio;
 mod media;
 mod output;
 
