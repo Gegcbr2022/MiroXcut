@@ -5,7 +5,7 @@ const MAX_CLIPS: usize = 1_000_000;
 const MAX_RULER_MARKS: usize = 16_384;
 const PREROLL: f64 = 0.8;
 
-struct SpeedCurve(Vec<[f64; 2]>);
+pub(crate) struct SpeedCurve(pub(crate) Vec<[f64; 2]>);
 
 impl SpeedCurve {
     fn between(left: [f64; 2], right: [f64; 2], time: f64) -> f64 {
@@ -13,7 +13,7 @@ impl SpeedCurve {
         left[1] + (right[1] - left[1]) * (time - left[0]) / if width == 0.0 { 1.0 } else { width }
     }
 
-    fn rate(&self, time: f64) -> f64 {
+    pub(crate) fn rate(&self, time: f64) -> f64 {
         if time <= self.0[0][0] {
             return self.0[0][1];
         }
@@ -25,7 +25,7 @@ impl SpeedCurve {
         self.0.last().unwrap()[1]
     }
 
-    fn integral(&self, time: f64) -> f64 {
+    pub(crate) fn integral(&self, time: f64) -> f64 {
         if time.is_nan() {
             return f64::NAN;
         }

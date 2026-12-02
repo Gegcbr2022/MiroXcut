@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MiroXcut",
-  "version": "5.8.0",
+  "version": "5.9.0",
   "identifier": "io.github.gegcbr2022.miroxcut-preview",
   "build": {
     "beforeDevCommand": "npm run web:build",
