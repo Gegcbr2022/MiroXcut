@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiroXcut — активация</title>
+<link rel="stylesheet" href="styles.css">
+<style>body{margin:0;min-height:100vh;background:#0c0c0e;font-family:Inter,'Segoe UI',sans-serif;color:var(--ink)}#lic button{cursor:pointer}#lic .lact{align-items:center;justify-content:space-between}#lprot{color:#6c6c78;font-size:11px;letter-spacing:.3px}</style>
+</head><body>
+<div id="lic"><div class="lcard"><div class="brand"><i></i><span>Miro<b>X</b>cut</span></div><h2>Активация</h2><p class="lr" id="lr" hidden></p>
+<ol><li>Скопируй код этого компьютера</li><li>Отправь его <span id="lct">продавцу в Telegram</span> — получишь ключ</li><li>Вставь ключ ниже и нажми «Активировать»</li></ol>
+<div class="lmid"><code id="lm">…</code><button id="lcp">Копировать</button></div>
+<textarea id="lkey" rows="3" placeholder="MXC-…" spellcheck="false"></textarea><div class="lact"><small id="lprot"></small><button class="acc" id="lgo">Активировать</button></div></div></div>
+<script>
+'use strict';
+// Окно активации. Сам редактор главный процесс открывает только после проверки ключа.
+const S = window.shaker, $ = (q) => document.querySelector(q);
+let st = {};
+function show(s) {
+  st = s || {}; $('#lm').textContent = st.machine || '';
+  if (st.contact) { const b = document.createElement('b'); b.textContent = st.contact; $('#lct').replaceChildren(b); }
+  $('#lprot').textContent = st.prot ? 'Защита: ' + st.prot : '';
+  const r = $('#lr'); r.hidden = !st.reason; r.textContent = st.reason || '';
+}
+$('#lcp').onclick = () => { S.copyText(st.machine || ''); const b = $('#lcp'); b.textContent = 'Скопировано ✓'; setTimeout(() => { b.textContent = 'Копировать'; }, 1800); };
+$('#lgo').onclick = async () => { const b = $('#lgo'); b.disabled = true; try { const r = await S.licActivate($('#lkey').value); if (r && r.ok) { b.textContent = 'Готово ✓'; S.licGo(); return; } show(r); } finally { b.disabled = false; } };
+S.licStatus().then((s) => { if (s && s.ok) S.licGo(); else show(s); });
+</script>
+</body></html>

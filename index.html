@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiroXcut Test — видеоредактор</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=Rubik:wght@500;800&family=Russo+One&family=Unbounded:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head><body>
+<div class="app">
+  <header class="pnl top">
+    <span class="brand"><i></i><span>Miro<b>X</b>cut</span></span>
+    <button class="tb" id="bProj" title="Все проекты"></button>
+    <button class="tb" id="bNew" title="Создать новый проект"></button>
+    <button class="tb" id="bKeys" title="Горячие клавиши — назначить свои"></button>
+    <button class="tb" id="bOpen" title="Импорт видео, фото и музыки"></button>
+    <button class="tb" id="bSaveP" title="Сохранить проект в файл (для резервной копии или другого компьютера)"></button>
+    <button class="tb" id="bLoadP" title="Открыть проект из файла"></button>
+    <input type="text" id="pname" value="Проект 1" aria-label="Название проекта" maxlength="60">
+    <span id="saved">Сохранено</span>
+    <button class="acc" id="exp">Экспорт</button>
+    <input type="file" id="file" accept="video/*,image/*,audio/*,.mp4,.mov,.mkv,.m4v,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" multiple hidden>
+    <input type="file" id="pfile" accept=".json,application/json" hidden>
+    <input type="file" id="sfile" accept=".setting,.txt" hidden>
+  </header>
+  <section class="pnl left"><nav class="tabs" id="tabs"></nav><div class="lbody"><nav class="cats" id="cats"></nav><div class="grid" id="grid"></div></div></section>
+  <section class="pnl player">
+    <div class="phd"><span>Плеер</span><span class="sp"></span><span id="pvh"></span></div>
+    <div class="stage" id="stage"><canvas id="cv"></canvas><div class="drop">Отпусти файлы, чтобы импортировать</div></div>
+    <div class="pbar"><span id="tc"></span><button id="play" aria-label="Играть"></button>
+      <div class="pbr"><select id="asp" aria-label="Формат кадра"></select><button class="ib" id="fs" title="Во весь экран"></button></div></div>
+  </section>
+  <aside class="pnl right" id="insp"></aside>
+  <section class="pnl tlw">
+    <div class="tbar" id="tbar"></div>
+    <div class="tl" id="tl"><div id="tlin"></div></div>
+  </section>
+</div>
+<div class="modal" id="modal" hidden><div class="mcard"><h2 id="mh"></h2><div id="mb"></div><div class="acts" id="ma"></div></div></div>
+<div id="toast"></div>
+<script src="js/atlas.js"></script>
+<script src="js/effects.js"></script>
+<script src="js/scenes.js"></script>
+<script src="js/fusion.js"></script>
+<script src="js/mp4.js"></script>
+<script src="js/app.js"></script>
+</body></html>

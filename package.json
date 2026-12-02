@@ -1,0 +1,59 @@
+{
+  "name": "miroxcut-test",
+  "productName": "MiroXcut Test",
+  "version": "5.6.8",
+  "description": "Local test build of MiroXcut 5.6.8 without key validation",
+  "main": "main.js",
+  "author": "MiroXcut",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "local.miroxcut.test",
+    "productName": "MiroXcut Test",
+    "electronVersion": "35.7.5",
+    "artifactName": "MiroXcut-Test-${version}-portable.${ext}",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "license.js",
+      "license.json",
+      "activate.html",
+      "index.html",
+      "styles.css",
+      "icon.png",
+      "js/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE-MiroXcut.txt"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "35.7.5",
+    "electron-builder": "26.18.0",
+    "playwright": "1.65.2"
+  }
+}
