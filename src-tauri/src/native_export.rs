@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tauri::http::{self, header, Method, StatusCode};
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime, UriSchemeContext, UriSchemeResponder, Url};
 use tempfile::{Builder, TempDir, TempPath};
 
 const MAX_FRAME_BYTES: usize = 3840 * 2160 * 4;
@@ -17,6 +18,7 @@ const MAX_AUDIO_BYTES: usize = 4 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 48_000;
 const ENCODER_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const CANCELLED: &str = "Экспорт отменён";
+static NEXT_FRAME_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -307,6 +309,8 @@ struct Job {
     video: Mutex<VideoInput>,
     child: Mutex<Option<Child>>,
     cancelled: AtomicBool,
+    frame_stream_open: AtomicBool,
+    frame_stream_id: u64,
     staging: TempDir,
 }
 
@@ -440,6 +444,8 @@ impl Job {
             video: Mutex::new(VideoInput::default()),
             child: Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            frame_stream_open: AtomicBool::new(false),
+            frame_stream_id: NEXT_FRAME_STREAM_ID.fetch_add(1, Ordering::Relaxed),
             staging,
         })
     }
@@ -539,6 +545,7 @@ impl Job {
         self.set_child(child)?;
         video.pipe = Some(pipe);
         video.started = true;
+        self.frame_stream_open.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -605,6 +612,7 @@ impl Job {
     }
 
     fn close_input(&self) -> Result<(), String> {
+        self.frame_stream_open.store(false, Ordering::Release);
         let mut video = guard(&self.video)?;
         let frames = video.frames;
         video.pipe.take();
@@ -612,6 +620,10 @@ impl Job {
             return Err("Для экспорта не получено ни одного кадра".into());
         }
         Ok(())
+    }
+
+    fn accepts_frames(&self) -> bool {
+        self.frame_stream_open.load(Ordering::Acquire) && !self.cancelled.load(Ordering::Acquire)
     }
 
     fn wait_encoder(&self) -> Result<(), String> {
@@ -918,6 +930,203 @@ pub async fn native_export_frame(app: AppHandle, request: Request<'_>) -> Result
         .map_err(export_error)?
 }
 
+fn is_frame_origin_allowed(origin: &str, dev_url: Option<&Url>) -> bool {
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    // The built-in Tauri dev server uses 1430 when no devUrl is specified.
+    if dev_url.is_none()
+        && matches!(
+            origin,
+            "http://127.0.0.1:1430" | "http://localhost:1430" | "http://[::1]:1430"
+        )
+    {
+        return true;
+    }
+    dev_url.is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            && origin == url.origin().ascii_serialization()
+    })
+}
+
+fn frame_id(query: Option<&str>) -> Option<u64> {
+    let id = query?.strip_prefix("job=")?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
+
+fn respond_frame(
+    responder: UriSchemeResponder,
+    status: StatusCode,
+    origin: Option<&str>,
+    body: &str,
+) {
+    let mut response = http::Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(origin) = origin {
+        response = response
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::VARY, "Origin");
+    }
+    if status == StatusCode::NO_CONTENT || status == StatusCode::METHOD_NOT_ALLOWED {
+        response = response
+            .header(header::ALLOW, "GET, HEAD, POST, OPTIONS")
+            .header(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                "GET, HEAD, POST, OPTIONS",
+            )
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Content-Type");
+    }
+    responder.respond(
+        response
+            .body(body.as_bytes().to_vec())
+            .expect("valid frame protocol response"),
+    );
+}
+
+pub(crate) fn handle_frame_request<R: Runtime>(
+    context: UriSchemeContext<'_, R>,
+    request: http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let denied = || "Доступ к потоку кадров разрешён только редактору";
+    if context.webview_label() != "main" {
+        respond_frame(responder, StatusCode::FORBIDDEN, None, denied());
+        return;
+    }
+    let app = context.app_handle();
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|origin| origin.to_str().ok());
+    let Some(origin) = origin
+        .filter(|origin| is_frame_origin_allowed(origin, app.config().build.dev_url.as_ref()))
+    else {
+        respond_frame(responder, StatusCode::FORBIDDEN, None, denied());
+        return;
+    };
+    if request.uri().path() != "/frame" {
+        respond_frame(
+            responder,
+            StatusCode::NOT_FOUND,
+            Some(origin),
+            "Неизвестный маршрут кадров",
+        );
+        return;
+    }
+    let method = request.method();
+    let query = request.uri().query();
+    if method == Method::OPTIONS {
+        if query.is_none() || frame_id(query).is_some() {
+            respond_frame(responder, StatusCode::NO_CONTENT, Some(origin), "");
+        } else {
+            respond_frame(
+                responder,
+                StatusCode::BAD_REQUEST,
+                Some(origin),
+                "Неверный номер экспорта",
+            );
+        }
+        return;
+    }
+    if method != Method::GET && method != Method::HEAD && method != Method::POST {
+        respond_frame(
+            responder,
+            StatusCode::METHOD_NOT_ALLOWED,
+            Some(origin),
+            "Метод запроса не поддерживается",
+        );
+        return;
+    }
+    let Some(job) = app
+        .try_state::<NativeExportState>()
+        .and_then(|state| state.job().ok())
+        .filter(|job| job.accepts_frames())
+    else {
+        respond_frame(
+            responder,
+            StatusCode::CONFLICT,
+            Some(origin),
+            "Поток кадров для экспорта не открыт",
+        );
+        return;
+    };
+    if method == Method::GET || method == Method::HEAD {
+        if query.is_some() {
+            respond_frame(
+                responder,
+                StatusCode::BAD_REQUEST,
+                Some(origin),
+                "Неверный маршрут кадров",
+            );
+        } else if method == Method::GET {
+            respond_frame(
+                responder,
+                StatusCode::OK,
+                Some(origin),
+                &format!("miroframes-v1:{}", job.frame_stream_id),
+            );
+        } else {
+            respond_frame(responder, StatusCode::OK, Some(origin), "");
+        }
+        return;
+    }
+    let Some(id) = frame_id(query) else {
+        respond_frame(
+            responder,
+            StatusCode::BAD_REQUEST,
+            Some(origin),
+            "Не указан номер экспорта",
+        );
+        return;
+    };
+    if id != job.frame_stream_id {
+        respond_frame(
+            responder,
+            StatusCode::CONFLICT,
+            Some(origin),
+            "Поток кадров относится к предыдущему экспорту",
+        );
+        return;
+    }
+    if request.body().len() != job.config.frame_bytes {
+        respond_frame(
+            responder,
+            StatusCode::BAD_REQUEST,
+            Some(origin),
+            "Размер кадра не совпадает с разрешением экспорта",
+        );
+        return;
+    }
+    let origin = origin.to_owned();
+    let bytes = request.into_body();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = job.write_frame(&bytes);
+        match result {
+            Ok(()) => respond_frame(responder, StatusCode::NO_CONTENT, Some(&origin), ""),
+            Err(error) => {
+                let status = if job.accepts_frames() {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    StatusCode::CONFLICT
+                };
+                respond_frame(responder, status, Some(&origin), &error);
+            }
+        }
+    });
+}
+
 #[derive(Serialize)]
 pub struct ExportResult {
     ok: bool,
@@ -1042,6 +1251,53 @@ pub(crate) fn cancel_on_exit(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_frame_endpoint_restricts_origins_and_job_queries() {
+        assert!(is_frame_origin_allowed("http://tauri.localhost", None));
+        assert!(is_frame_origin_allowed("tauri://localhost", None));
+        assert!(!is_frame_origin_allowed(
+            "http://tauri.localhost.evil.example",
+            None
+        ));
+        assert!(!is_frame_origin_allowed("null", None));
+        let dev = Url::parse("http://127.0.0.1:1470/editor/").unwrap();
+        assert_eq!(
+            is_frame_origin_allowed("http://127.0.0.1:1470", Some(&dev)),
+            cfg!(debug_assertions)
+        );
+        assert!(!is_frame_origin_allowed(
+            "http://127.0.0.1:1471",
+            Some(&dev)
+        ));
+        let external = Url::parse("https://example.org/dev/").unwrap();
+        assert!(!is_frame_origin_allowed(
+            "https://example.org",
+            Some(&external)
+        ));
+        assert_eq!(frame_id(Some("job=42")), Some(42));
+        assert_eq!(frame_id(Some("job=42&job=43")), None);
+        assert_eq!(frame_id(Some("job=%34%32")), None);
+        assert_eq!(frame_id(None), None);
+    }
+
+    #[test]
+    fn new_jobs_cannot_accept_a_previous_jobs_frame_stream_id() {
+        let folder = tempfile::tempdir().unwrap();
+        let job = |name| {
+            Job::new(
+                folder.path().join(name),
+                Config::new("mov", 128, 128, 24.0, 0).unwrap(),
+                false,
+            )
+            .unwrap()
+        };
+        let first = job("first.mov");
+        let second = job("second.mov");
+        assert_ne!(first.frame_stream_id, second.frame_stream_id);
+        assert!(!first.accepts_frames());
+        assert!(!second.accepts_frames());
+    }
 
     #[test]
     fn checks_the_exact_rgba_size_and_the_selected_pixel_format() {

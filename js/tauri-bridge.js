@@ -9,6 +9,54 @@
   const chunkSize = 1024 * 1024;
   const littleEndian = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
   let saveInProgress = false;
+  let frameChannel = null;
+
+  function resetFrameChannel() {
+    frameChannel?.controller.abort();
+    frameChannel = null;
+  }
+
+  async function startNativeVideo() {
+    resetFrameChannel();
+    const channel = {controller: new AbortController(), url: null};
+    frameChannel = channel;
+    const result = await invoke('native_export_start_video');
+    if (frameChannel !== channel) return result;
+
+    // Decide on the transport before the first write. A failed POST must never be retried.
+    const timer = setTimeout(() => channel.controller.abort(), 1500);
+    try {
+      const url = convertFileSrc('frame', 'miroframes');
+      const response = await fetch(url, {credentials: 'omit', cache: 'no-store', signal: channel.controller.signal});
+      if (response.ok && response.headers.get('content-type')?.startsWith('text/plain')) {
+        const token = /^miroframes-v1:(\d{1,20})$/.exec((await response.text()).trim());
+        if (token && frameChannel === channel && !channel.controller.signal.aborted) {
+          channel.url = `${url}?job=${encodeURIComponent(token[1])}`;
+        }
+      }
+    } catch {
+      // On WebViews without this custom protocol, use the Tauri command instead.
+    } finally {
+      clearTimeout(timer);
+    }
+    return result;
+  }
+
+  async function sendNativeVideoFrame(pixels) {
+    const channel = frameChannel;
+    if (!channel?.url) return invoke('native_export_frame', pixels);
+    const response = await fetch(channel.url, {
+      method: 'POST', body: pixels, credentials: 'omit', signal: channel.controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()).trim() || `Не удалось передать кадр (${response.status})`);
+    }
+  }
+
+  function resetFramesAndInvoke(command, data) {
+    resetFrameChannel();
+    return invoke(command, data);
+  }
 
   async function analyzeAudio(path) {
     const response = await invoke('analyze_audio', {path});
@@ -98,12 +146,12 @@
     wAbort: () => invoke('abort_output'),
     nativeExportStatus: () => invoke('native_export_status'),
     onNativeExportProgress: (listener) => tauri.event.listen('miroxcut:native-export-progress', ({payload}) => listener(payload.fraction)),
-    nativeExportDirect: (options) => invoke('native_export_direct', options),
-    nativeExportBegin: (options) => invoke('native_export_begin', options),
+    nativeExportDirect: (options) => resetFramesAndInvoke('native_export_direct', options),
+    nativeExportBegin: (options) => resetFramesAndInvoke('native_export_begin', options),
     nativeExportAudio: (block) => invoke('native_export_audio', block),
-    nativeExportStartVideo: () => invoke('native_export_start_video'),
-    nativeExportFrame: (pixels) => invoke('native_export_frame', pixels),
-    nativeExportFinish: () => invoke('native_export_finish'),
-    nativeExportCancel: () => invoke('native_export_cancel'),
+    nativeExportStartVideo: startNativeVideo,
+    nativeExportFrame: sendNativeVideoFrame,
+    nativeExportFinish: () => resetFramesAndInvoke('native_export_finish'),
+    nativeExportCancel: () => resetFramesAndInvoke('native_export_cancel'),
   });
 })();
