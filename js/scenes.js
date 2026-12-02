@@ -8,15 +8,20 @@
 'use strict';
 const SCN=(()=>{
 const CW=64,CH=36,NPX=CW*CH;
+const DETAIL_CACHE_FRAMES=256;
 function mkFeat(){const c=document.createElement('canvas');c.width=CW;c.height=CH;const g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
- return v=>{g.drawImage(v,0,0,CW,CH);const d=g.getImageData(0,0,CW,CH).data,hh=new Float32Array(12),vh=new Float32Array(8),gl=new Float32Array(NPX),gr=new Float32Array(144);
-  for(let i=0,p=0;p<NPX;i+=4,p++){const r=d[i],gg=d[i+1],b=d[i+2],mx=Math.max(r,gg,b),mn=Math.min(r,gg,b),df=mx-mn;let h=0;
+ return (v,detailed=false)=>{g.drawImage(v,0,0,CW,CH);const d=g.getImageData(0,0,CW,CH).data,hh=new Float32Array(12),vh=new Float32Array(8),gr=new Float32Array(144);
+  const g2=detailed?new Float32Array(576):null;
+  let lum=0;
+  for(let i=0,y=0;y<CH;y++)for(let x=0;x<CW;x++,i+=4){const r=d[i],gg=d[i+1],b=d[i+2],mx=Math.max(r,gg,b),mn=Math.min(r,gg,b),df=mx-mn;let h=0;
    if(df>0){if(mx===r)h=60*((gg-b)/df);else if(mx===gg)h=60*((b-r)/df)+120;else h=60*((r-gg)/df)+240;if(h<0)h+=360}
-   const s=mx?df/mx:0;hh[Math.min(11,Math.floor(h/30))]+=s+.05;vh[Math.min(7,mx>>5)]++;gl[p]=.299*r+.587*gg+.114*b}
+   const s=mx?df/mx:0;hh[Math.min(11,Math.floor(h/30))]+=s+.05;vh[Math.min(7,mx>>5)]++;
+   const q=Math.fround(.299*r+.587*gg+.114*b);
+   gr[((y>>2)*16)+(x>>2)]+=q/16;
+   if(g2){g2[((y>>1)*32)+(x>>1)]+=q/4;lum+=q}}
   let sh=0;for(let k=0;k<12;k++)sh+=hh[k];for(let k=0;k<12;k++)hh[k]/=sh||1;for(let k=0;k<8;k++)vh[k]/=NPX;
-  const g2=new Float32Array(576);let lum=0;for(let y=0;y<CH;y++)for(let x=0;x<CW;x++){const q=gl[y*CW+x];gr[((y>>2)*16)+(x>>2)]+=q/16;g2[((y>>1)*32)+(x>>1)]+=q/4;lum+=q}lum/=NPX;
   let mu=0;for(let k=0;k<144;k++)mu+=gr[k];mu/=144;let sd=0;for(let k=0;k<144;k++){gr[k]-=mu;sd+=gr[k]*gr[k]}sd=Math.sqrt(sd/144)+3;for(let k=0;k<144;k++)gr[k]/=sd;
-  return{hh,vh,gr,g2,lum}}}
+  return g2?{hh,vh,gr,g2,lum:lum/NPX}:{hh,vh,gr}}}
 const bh=(p,q)=>{let s=0;for(let k=0;k<p.length;k++)s+=Math.sqrt(p[k]*q[k]);return Math.sqrt(Math.max(0,1-s))};
 function dist(a,b){let cc=0;for(let k=0;k<144;k++)cc+=a.gr[k]*b.gr[k];cc/=144;return .25*bh(a.hh,b.hh)+.25*bh(a.vh,b.vh)+.5*Math.max(0,Math.min(1,(1-cc)/2))}
 // то же, но картинка сравнивается с подбором сдвига (±4 клетки из 32×18): тряска и панорама не считаются склейкой
@@ -27,13 +32,13 @@ function adist(a,b){let best=-1;const A=a.g2,B=b.g2;
   const c=xy/Math.sqrt(xx*yy+1e-6*n+9*n);if(c>best)best=c}
  return .25*bh(a.hh,b.hh)+.25*bh(a.vh,b.vh)+.5*Math.max(0,Math.min(1,(1-best)/2))}
 const med=a=>{if(!a.length)return 0;const b=a.slice().sort((x,y)=>x-y);return b[b.length>>1]};
-const seek=(v,x)=>new Promise(r=>{let ok=false;const f=()=>{if(ok)return;ok=true;v.removeEventListener('seeked',f);r()};v.addEventListener('seeked',f);v.currentTime=x;setTimeout(f,2000)});
+const seek=(v,x)=>new Promise(r=>{const f=()=>{clearTimeout(timeout);v.removeEventListener('seeked',f);r()};const timeout=setTimeout(f,2000);v.addEventListener('seeked',f);v.currentTime=x});
 // частота кадров: короткий отрезок на половинной скорости, когда показывается каждый кадр
 async function probeFps(v){if(!('requestVideoFrameCallback' in v))return 30;const ts=[];await new Promise(res=>{let done=false;const fin=()=>{if(!done){done=true;res()}};v.playbackRate=.5;
   const cb=(now,m)=>{if(done)return;ts.push(m.mediaTime);if(ts.length>=14){fin();return}v.requestVideoFrameCallback(cb)};v.requestVideoFrameCallback(cb);v.play().catch(fin);setTimeout(fin,2500)});v.pause();
  const ds=[];for(let i=1;i<ts.length;i++){const d=ts[i]-ts[i-1];if(d>.004)ds.push(d)}if(ds.length<4)return 30;const d0=Math.min(...ds),c=[23.976,24,25,29.97,30,48,50,59.94,60,90,120];
  let best=30,be=1e9;for(const f of c){const e=Math.abs(1/f-d0);if(e<be){be=e;best=f}}return best}
-async function detect(url,dur,sens,onp,dbg){const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.src=url;
+async function detect(url,dur,sens,onp,dbg){const v=document.createElement('video');if(window.shaker?.runtime==='tauri')v.crossOrigin='anonymous';v.muted=true;v.playsInline=true;v.preload='auto';v.src=url;
  await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('видео не открылось'));setTimeout(res,10000)});
  dur=dur||v.duration||0;const feat=mkFeat(),fps=await probeFps(v),fd=1/fps,NF=Math.max(1,Math.round(dur*fps));
  // ---- проход 1
@@ -52,7 +57,7 @@ async function detect(url,dur,sens,onp,dbg){const v=document.createElement('vide
  // ---- проход 2: покадрово вокруг каждого места
  const thr=3.9-Math.max(0,Math.min(100,sens))/100*2,cache=new Map();
  const shown=()=>new Promise(r=>{if(!('requestVideoFrameCallback' in v)){r(null);return}let ok=false;const h=v.requestVideoFrameCallback((now,m)=>{if(!ok){ok=true;r(m.mediaTime)}});setTimeout(()=>{if(!ok){ok=true;try{v.cancelVideoFrameCallback(h)}catch(e){}r(null)}},120)});
- const frameF=async n=>{n=Math.max(0,Math.min(NF-1,n));if(cache.has(n))return cache.get(n);const w=shown();await seek(v,(n+.5)*fd);const mt=await w;const f=feat(v);f.mt=mt!=null?mt:n*fd;cache.set(n,f);return f};
+ const frameF=async n=>{n=Math.max(0,Math.min(NF-1,n));if(cache.has(n))return cache.get(n);const w=shown();await seek(v,(n+.5)*fd);const mt=await w;const f=feat(v,true);f.mt=mt!=null?mt:n*fd;cache.set(n,f);if(cache.size>DETAIL_CACHE_FRAMES)cache.delete(cache.keys().next().value);return f};
  const found=[];
  for(let ci=0;ci<cand.length;ci++){const i=cand[ci],a=S[i-1].t,b=S[i].t,na=Math.round(a*fps),nb=Math.round(b*fps);
   if(onp)onp(.6+.4*ci/cand.length);

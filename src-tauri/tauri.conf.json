@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MiroXcut",
+  "version": "5.7.0",
+  "identifier": "io.github.gegcbr2022.miroxcut-preview",
+  "build": {
+    "beforeDevCommand": "npm run web:build",
+    "beforeBuildCommand": "npm run web:build",
+    "frontendDist": "../dist/web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "MiroXcut",
+        "width": 1360,
+        "height": 840,
+        "minWidth": 880,
+        "minHeight": 610,
+        "dragDropEnabled": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "assetProtocol": { "enable": true, "scope": [] },
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost; media-src 'self' blob: asset: http://asset.localhost https://asset.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost blob: asset: http://asset.localhost https://asset.localhost http://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "licenseFile": "../LICENSE",
+    "resources": {
+      "../THIRD_PARTY.md": "THIRD_PARTY.md",
+      "../licenses/Symphonia-MPL-2.0.txt": "licenses/Symphonia-MPL-2.0.txt"
+    },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}
