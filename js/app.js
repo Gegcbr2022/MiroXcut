@@ -6,6 +6,7 @@ const $=s=>document.querySelector(s);
 const cv=$('#cv'),ctx=cv.getContext('2d'),tlEl=$('#tl'),tlin=$('#tlin'),inspEl=$('#insp'),grid=$('#grid');
 const HD=76;                                   // ширина заголовков дорожек
 const IS_APP=!!(window.shaker&&window.shaker.isApp);
+const IS_TAURI=window.shaker?.runtime==='tauri';
 const STORE='shaker3';                        // старый формат (один проект) — переносится автоматически
 const IKEY='shaker:index',PKEY='shaker:p:',LKEY='shaker:last';  // список проектов, данные проекта, последний открытый
 
@@ -60,7 +61,7 @@ const compAud=m=>!!m&&m.kind==='comp'&&m.comp.clips.some(c=>{const q=med(c.mid);
 const trOf=id=>tracks.find(x=>x.id===id);
 const mainTr=()=>tracks.find(x=>x.main);
 const isVis=m=>!!m&&(m.kind==='video'||m.kind==='image'||m.kind==='demo'||m.kind==='comp');
-const hasAud=m=>!!m&&(m.kind==='video'||m.kind==='audio')&&!!m.audio;
+const hasAud=m=>!!m&&(m.kind==='video'||m.kind==='audio')&&(!!m.audio||(IS_TAURI&&!m.missing&&m.audio!==false));
 const isMainC=c=>{const tr=trOf(c.tr);return!!tr&&tr.main};
 const onATr=c=>{const tr=trOf(c.tr);return!!tr&&tr.type==='audio'};
 const clipById=id=>clips.find(c=>c.id===id);
@@ -148,20 +149,105 @@ function splitClip(c,at){const u=at-c.start,D=cdur(c);if(u<.03||u>D-.03){toast('
  c.aout={t:'none',d:.5};n.ain={t:'none',d:.5};clips.splice(clips.indexOf(c)+1,0,n);compact();return n}
 
 // ===== Медиатека: импорт, превью, анализ звука =====
-function kindOf(f){if(/^video\//.test(f.type)||/\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name))return'video';if(/^image\//.test(f.type))return'image';if(/^audio\//.test(f.type)||/\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name))return'audio';return null}
-function probe(m){return new Promise(res=>{let done=false;const fin=ok=>{if(done)return;done=true;res(ok)};setTimeout(()=>fin(false),12000);
- if(m.kind==='image'){const im=new Image();im.onload=()=>{m.img=im;m.w=im.naturalWidth;m.h=im.naturalHeight;m.dur=0;fin(true)};im.onerror=()=>fin(false);im.src=m.url;return}
- const el=document.createElement(m.kind==='audio'?'audio':'video');el.preload='metadata';el.muted=true;el.onloadedmetadata=()=>{m.dur=isFinite(el.duration)?el.duration:0;if(m.kind==='video'){m.w=el.videoWidth;m.h=el.videoHeight;if(!m.w)m.kind='audio'}fin(m.dur>0)};el.onerror=()=>fin(false);el.src=m.url})}
-async function importFiles(files,hint){ensureCtx();const added=[];let rel=0;
- for(const f of files){const kind=kindOf(f);if(!kind){toast('Не поддерживается: '+f.name);continue}const url=URL.createObjectURL(f);let path='';try{path=IS_APP?window.shaker.pathFor(f)||'':''}catch(e){}
-  let m=media.find(x=>x.missing&&x.name===f.name&&(x.kind===kind||(x.kind==='audio'&&kind==='video')));
-  if(m){m.url=url;if(path)m.path=path;if(await probe(m)){m.missing=false;rel++;dropEls(m.id);genThumbs(m);if(m.kind!=='image')analyze(m,f)}continue}
-  m={id:uid(),name:f.name,kind,url,path,dur:0,w:0,h:0,thumbs:[],audio:null,missing:false};
-  if(!await probe(m)){toast('Не удалось открыть '+f.name+' — попробуй MP4 (H.264)');URL.revokeObjectURL(url);continue}
-  media.push(m);added.push(m);genThumbs(m);if(m.kind!=='image')analyze(m,f);else m.audio=false}
- if(rel)toast('Файлы найдены: '+rel);
+function kindOf(f) {
+  if (/^video\//.test(f.type) || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name)) return 'video';
+  if (/^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(f.name)) return 'image';
+  if (/^audio\//.test(f.type) || /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(f.name)) return 'audio';
+  return null;
+}
+function probe(m) {
+  return new Promise(resolve => {
+    const element = m.kind === 'image' ? new Image() : document.createElement(m.kind);
+    const timeout = setTimeout(() => finish(false), 12000);
+    function finish(ok) {
+      clearTimeout(timeout);
+      element.onload = element.onloadedmetadata = element.onerror = null;
+      if (element !== m.img) {
+        element.removeAttribute('src');
+        if (element instanceof HTMLMediaElement) element.load();
+      }
+      resolve(ok);
+    }
+    element.onerror = () => finish(false);
+    if (IS_TAURI) element.crossOrigin = 'anonymous';
+    if (m.kind === 'image') {
+      element.onload = () => {
+        m.img = element;
+        m.w = element.naturalWidth;
+        m.h = element.naturalHeight;
+        m.dur = 0;
+        finish(true);
+      };
+    } else {
+      element.preload = 'metadata';
+      element.muted = true;
+      element.onloadedmetadata = () => {
+        m.dur = Number.isFinite(element.duration) ? element.duration : 0;
+        if (m.kind === 'video') {
+          m.w = element.videoWidth;
+          m.h = element.videoHeight;
+          if (!m.w) m.kind = 'audio';
+        }
+        finish(m.dur > 0);
+      };
+    }
+    element.src = m.url;
+  });
+}
+
+function importFiles(files, hint) {
+  return importMedia(files.map(file => ({name: file.name, type: file.type, file})), hint);
+}
+function importMediaPaths(paths, hint) {
+  return importMedia(paths.map(path => ({name: path.split(/[\\/]/).pop(), path})), hint);
+}
+function prepareMedia(m, file) {
+  genThumbs(m).catch(() => {});
+  if (m.kind === 'image') m.audio = false;
+  // Video stays on disk until the user needs waveforms, beat detection or an export.
+  else if (!IS_TAURI || m.kind === 'audio') analyze(m, file).catch(() => {});
+}
+let pendingImport = Promise.resolve();
+function importMedia(items, hint) {
+  ensureCtx();
+  const project = projId;
+  const job = pendingImport.then(() => {
+    if (project === projId) return importIntoProject(items, hint, project);
+  });
+  pendingImport = job.catch(() => {});
+  return job.catch(() => toast('Не получилось импортировать файлы'));
+}
+async function importIntoProject(items,hint,project){const added=[];let rel=0;
+ for (const item of items) {
+  const kind = kindOf(item);
+  if (!kind) { toast('Не поддерживается: ' + item.name); continue; }
+  const path = item.path || (IS_APP ? window.shaker.pathFor?.(item.file) || '' : '');
+  const url = item.file ? URL.createObjectURL(item.file) : window.shaker.mediaUrl(path);
+  const relinked = media.find(m => m.missing && m.name === item.name && (m.kind === kind || (m.kind === 'audio' && kind === 'video')));
+  const m = {id: relinked?.id || uid(), name: item.name, kind, url, path, dur: 0, w: 0, h: 0, thumbs: [], audio: null, missing: false};
+  const ok = await probe(m);
+  if (!ok || projId !== project) {
+    if (item.file) URL.revokeObjectURL(url);
+    if (projId !== project) return;
+    toast('Не удалось открыть «' + item.name + '»');
+    continue;
+  }
+  if (relinked) {
+    if (relinked.url.startsWith('blob:')) URL.revokeObjectURL(relinked.url);
+    delete relinked.abuf;
+    Object.assign(relinked, m);
+    dropEls(relinked.id);
+    prepareMedia(relinked, item.file);
+    rel++;
+  } else {
+    media.push(m);
+    added.push(m);
+    prepareMedia(m, item.file);
+  }
+ }
+ if(rel){save();toast('Файлы найдены: '+rel)}
  if(added.length){const onlyDemo=!clips.length||(clips.length===1&&clips[0].mid==='demo');
-  if(onlyDemo&&!hint){clips=[];if(JSON.stringify(layers)===demoJson)layers=[];if(!userMarked)markers=[];sel=null}
+  if(onlyDemo&&!hint){clips=[];if(demoJson&&demoLayerState(layers)===demoJson)layers=[];demoJson='';if(!userMarked)markers=[];sel=null}
   if(onlyDemo||hint){let at=hint?hint.at:0;for(const m of added){const c=placeMedia(m,hint?hint.tgt:(isVis(m)?null:'newa'),isVis(m)&&!hint?projDur()+1:at);if(c&&hint)at=cend(c)}}
   else toast(added.length===1?'Добавлено в медиа — перетащи на таймлайн или нажми +':`Добавлено файлов: ${added.length} — перетащи их на таймлайн`)
   if(aspect==='orig')setSize();cleanTracks();push();if(onlyDemo)fitZoom();tl();insp()}
@@ -175,21 +261,39 @@ async function extractAudio(m){if(!m||m.missing){toast('Файл не найде
  xaBusy=true;toast('Извлекаю звук…');try{const data=await(await fetch(m.url)).arrayBuffer();const Ctx=window.OfflineAudioContext||window.webkitOfflineAudioContext;let ab;try{ab=await new Ctx(2,1,48000).decodeAudioData(data)}catch(e){toast('В этом видео нет звука');return}
   const wav=wavOf(ab),name=(m.name.replace(/\.[^.]+$/,'')||'видео')+' (звук).wav';
   if(IS_APP){const r=await window.shaker.saveFile(name,'wav',wav);if(!r||!r.ok){toast('Отменено');return}
-   const f=new File([wav],r.path.split(/[\\/]/).pop(),{type:'audio/wav'});await importFiles([f]);const nm=media.filter(x=>x.name===f.name).pop();if(nm){nm.path=r.path;save()}toast('Звук сохранён и добавлен в медиа: '+f.name)}
+   const fileName=r.path.split(/[\\/]/).pop();
+   if(IS_TAURI)await importMediaPaths([r.path]);else{const f=new File([wav],fileName,{type:'audio/wav'});await importFiles([f]);const nm=media.filter(x=>x.name===f.name).pop();if(nm){nm.path=r.path;save()}}
+   toast('Звук сохранён и добавлен в медиа: '+fileName)}
   else{const url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'})),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();await importFiles([new File([wav],name,{type:'audio/wav'})]);toast('Звук скачан и добавлен в медиа')}}
  catch(e){toast('Не удалось извлечь звук: '+(e&&e.message||e))}finally{xaBusy=false}}
 async function genThumbs(m){const tok=m._tok=(m._tok||0)+1,th=60,ar=m.w&&m.h?m.w/m.h:16/9,tw=Math.max(16,Math.round(th*ar)),out=[];const mk=()=>{const c=document.createElement('canvas');c.width=tw;c.height=th;return c};
  if(m.kind==='demo'){const tmp=document.createElement('canvas');tmp.width=W;tmp.height=H;const g=tmp.getContext('2d');for(let i=0;i<8;i++){reset(g);demo(g,i+.5);const c=mk();fitDraw(c.getContext('2d'),tmp,W,H,tw,th);out.push({t:i+.5,c})}}
  else if(m.kind==='image'&&m.img){const c=mk();fitDraw(c.getContext('2d'),m.img,m.w,m.h,tw,th);out.push({t:0,c})}
- else if(m.kind==='video'){const v=document.createElement('video');v.muted=true;v.preload='auto';v.src=m.url;await new Promise(r=>{v.onloadeddata=r;v.onerror=r;setTimeout(r,6000)});const n=clamp(Math.ceil(m.dur),4,60);
+ else if(m.kind==='video'){const v=document.createElement('video');if(IS_TAURI)v.crossOrigin='anonymous';v.muted=true;v.preload='auto';v.src=m.url;await new Promise(r=>{v.onloadeddata=r;v.onerror=r;setTimeout(r,6000)});const n=clamp(Math.ceil(m.dur),4,60);
   for(let i=0;i<n;i++){if(tok!==m._tok)return;const tt=Math.min(m.dur-.05,(i+.5)/n*m.dur);await new Promise(r=>{const f=()=>{v.removeEventListener('seeked',f);r()};v.addEventListener('seeked',f);v.currentTime=tt;setTimeout(f,1500)});const c=mk();if(v.videoWidth)fitDraw(c.getContext('2d'),v,v.videoWidth,v.videoHeight,tw,th);out.push({t:tt,c});if(i%8===7){m.thumbs=out.slice();tl()}}v.removeAttribute('src');v.load()}
  if(tok!==m._tok)return;m.thumbs=out;tl();if(tab==='media')drawMediaThumbs()}
-async function analyze(m,file){m.audio=null;try{const buf=file?await file.arrayBuffer():await(await fetch(m.url)).arrayBuffer();const Ctx=window.OfflineAudioContext||window.webkitOfflineAudioContext;const ab=await new Ctx(1,1,44100).decodeAudioData(buf);
+const pendingAudio=new WeakMap();
+let audioQueue=Promise.resolve();
+function analyze(m,file) {
+  if (pendingAudio.has(m)) return pendingAudio.get(m);
+  if (m.audio !== null) return Promise.resolve(m.audio);
+  const targetUrl = m.url;
+  const next = audioQueue.then(async () => {
+    if (m.url === targetUrl && !m.missing) await analyzeAudio(m, file);
+    return m.audio;
+  });
+  const tracked = next.finally(() => pendingAudio.delete(m));
+  pendingAudio.set(m, tracked);
+  audioQueue = tracked.catch(() => {});
+  return tracked;
+}
+async function analyzeAudio(m,file){m.audio=null;const url=m.url;let audio=false;try{const buf=file?await file.arrayBuffer():await(await fetch(url)).arrayBuffer();const Ctx=window.OfflineAudioContext||window.webkitOfflineAudioContext;const ab=await new Ctx(1,1,44100).decodeAudioData(buf);
  const sr=ab.sampleRate,hop=Math.round(sr/100),n=Math.floor(ab.length/hop),d0=ab.getChannelData(0),d1=ab.numberOfChannels>1?ab.getChannelData(1):null;const peaks=new Float32Array(n),bass=new Float32Array(n),full=new Float32Array(n),a=1-Math.exp(-2*Math.PI*160/sr);let lp=0;
  for(let i=0;i<n;i++){let pk=0,eb=0,ef=0;for(let j=i*hop,e2=j+hop;j<e2;j++){const x=d1?(d0[j]+d1[j])*.5:d0[j],ax=x<0?-x:x;if(ax>pk)pk=ax;lp+=a*(x-lp);eb+=lp*lp;ef+=x*x}peaks[i]=pk;bass[i]=Math.sqrt(eb/hop);full[i]=Math.sqrt(ef/hop)}
  const fl=new Float32Array(n);for(let i=2;i<n;i++)fl[i]=Math.max(0,bass[i]-Math.max(bass[i-1],bass[i-2]))+.4*Math.max(0,full[i]-Math.max(full[i-1],full[i-2]));let mx=0;for(const v of peaks)if(v>mx)mx=v;
- m.audio=mx>.001?{peaks,fl,n,mx}:false}catch(e){m.audio=false}
- tl();if(!sel)insp();if(tab==='media')renderGrid()}
+ audio=mx>.001?{peaks,fl,n,mx}:false}catch(e){}
+ if(m.url!==url)return;m.audio=audio;
+ if(media.includes(m)){tl();if(!sel||selClip()?.mid===m.id)insp();if(tab==='media')renderGrid()}}
 function pickBeats(au){const{fl,n}=au,Wn=50,mult=2.6-sens/100*1.6,gap=18+Math.round((100-sens)/100*16),ps=new Float64Array(n+1);let mxf=0;for(let i=0;i<n;i++){ps[i+1]=ps[i]+fl[i];if(fl[i]>mxf)mxf=fl[i]}const floor=mxf*(.12-sens/100*.09),out=[];let last=-1e9;
  for(let i=4;i<n-4;i++){const v=fl[i];if(v<floor)continue;const lo=Math.max(0,i-Wn),h2=Math.min(n,i+Wn);if(v<(ps[h2]-ps[lo])/(h2-lo)*mult)continue;let ok=true;for(let j=i-4;j<=i+4;j++)if(fl[j]>v){ok=false;break}if(!ok||i-last<gap)continue;out.push(i/100);last=i}return out}
 function beatClips(){const r=clips.filter(c=>!c.freeze&&hasAud(med(c.mid)));return r.sort((a,b)=>(trOf(b.tr).type==='audio')-(trOf(a.tr).type==='audio')||a.start-b.start)}
@@ -251,10 +355,13 @@ function addItem(it,at,noPush,centered){if(it.fxp!=null&&fxPresets[it.fxp]){appl
  if(noPush)return;if(last)sel={k:'l',id:last.id};push();tl();insp();dirty=true}
 function fitSx(L,at){const ch=L.p.chain,fit=L.p.fit;if(fit==='clip'){const c=clipUnder(at);if(c&&!onATr(c)){L.start=c.start;L.dur=cdur(c);return}}if(fit==='beat'){const nm=markers.find(m=>m>at+.05);if(nm!=null){L.start=at;L.dur=nm-at;return}}L.start=Math.max(0,at);L.dur=ch?ch.dur:44/60}
 function demoLayers(){return[mkL('tglitch',1),mkL('sxs',2,{chain:SX_BUILTIN[0],name:SX_BUILTIN[0].name}),mkL('cwavy',3),mkL('cripple',4),mkL('tglitch',5),mkL('twavy',6)]}
+function demoLayerState(list, ignoreSeed = false) {
+  return JSON.stringify(list.map(({id, seed, row, ...layer}) => ({ ...layer, row: row ?? 0, seed: ignoreSeed ? undefined : seed })));
+}
 
 // ===== История и сохранение =====
 const snap0=()=>JSON.stringify({clips,tracks,layers,markers});
-function projData(){return{app:'shaker',v:3,name:pname,aspect,res,fps:pfps,bg:bgMode,userMarked,magnet,media:media.map(m=>({id:m.id,name:m.name,kind:m.kind,path:m.path||'',dur:m.dur,w:m.w,h:m.h})),comps:[...comps.values()].map(m=>({id:m.id,name:m.name,dur:m.dur,comp:m.comp})),tracks,clips,layers,markers}}
+function projData(){return{app:'shaker',v:3,name:pname,aspect,res,fps:pfps,bg:bgMode,userMarked,magnet,demoEffects:!!demoJson&&demoLayerState(layers)===demoJson,media:media.map(m=>({id:m.id,name:m.name,kind:m.kind,path:m.path||'',dur:m.dur,w:m.w,h:m.h})),comps:[...comps.values()].map(m=>({id:m.id,name:m.name,dur:m.dur,comp:m.comp})),tracks,clips,layers,markers}}
 function readIdx(){try{const a=JSON.parse(localStorage.getItem(IKEY)||'[]');return Array.isArray(a)?a.filter(x=>x&&typeof x.id==='string'):[]}catch(e){return[]}}
 function writeIdx(a){try{localStorage.setItem(IKEY,JSON.stringify(a))}catch(e){}}
 function thumbData(){try{const c=document.createElement('canvas');c.width=192;c.height=108;const g=c.getContext('2d');g.fillStyle='#000';g.fillRect(0,0,192,108);const z=Math.min(192/W,108/H);g.drawImage(cv,(192-W*z)/2,(108-H*z)/2,W*z,H*z);return c.toDataURL('image/jpeg',.7)}catch(e){return''}}
@@ -264,17 +371,20 @@ function push(){hist=hist.slice(0,hi+1);hist.push(snap0());if(hist.length>120)hi
 function restoreSnap(j){const o=JSON.parse(j);clips=o.clips;tracks=o.tracks;layers=o.layers;markers=o.markers;if(sel&&!(sel.k==='c'?clipById(sel.id):layers.find(l=>l.id===sel.id)))sel=null;dirty=true;tl();insp();save();updTools()}
 const undo=()=>{if(hi>0)restoreSnap(hist[--hi])},redo=()=>{if(hi<hist.length-1)restoreSnap(hist[++hi])};
 function loadMediaMeta(list){for(const mm of list||[]){if(!mm||mm.id==='demo'||media.some(x=>x.id===mm.id))continue;const cached=mediaCache.get(String(mm.id));if(cached&&!cached.missing){media.push(cached);continue}const kind=['video','image','audio'].includes(mm.kind)?mm.kind:null;if(!kind)continue;const m={id:String(mm.id),name:String(mm.name||'файл').slice(0,200),kind,path:typeof mm.path==='string'?mm.path:'',dur:+mm.dur||0,w:+mm.w||0,h:+mm.h||0,thumbs:[],audio:null,missing:true,url:''};media.push(m);
- if(IS_APP&&m.path){m.url=window.shaker.mediaUrl(m.path);probe(m).then(ok=>{m.missing=!ok;if(ok){genThumbs(m);if(m.kind!=='image')analyze(m);else m.audio=false}tl();renderGrid();if(aspect==='orig')setSize();dirty=true})}}}
+ if(IS_APP&&m.path){m.url=window.shaker.mediaUrl(m.path);probe(m).then(ok=>{if(!media.includes(m))return;m.missing=!ok;if(ok)prepareMedia(m);tl();renderGrid();if(aspect==='orig')setSize();dirty=true})}}}
 function applyProject(o){pname=typeof o.name==='string'?o.name.slice(0,60):pname;$('#pname').value=pname;if(ASP.some(x=>x[0]===o.aspect))aspect=o.aspect;res=o.res===1080?1080:720;pfps=PFPS.includes(+o.fps)?+o.fps:30;bgMode=o.bg==='black'?'black':'blur';userMarked=!!o.userMarked;magnet=o.magnet!==false;loadMediaMeta(o.media);
  comps.clear();for(const q of Array.isArray(o.comps)?o.comps:[]){if(!q||!q.comp||typeof q.id!=='string')continue;const T2=parseTracks(q.comp.tracks,false),sc={tracks:T2,clips:[],layers:[]};withScope(sc,0,()=>{sc.clips=parseClips(q.comp.clips);sc.layers=parseLayers(q.comp.layers)});
   comps.set(q.id,{id:q.id,kind:'comp',name:String(q.name||'Сборный клип').slice(0,60),dur:Math.max(.05,+q.dur||1),comp:{tracks:T2,clips:sc.clips,layers:sc.layers},thumbs:[]})}
  tracks=parseTracks(o.tracks,true);clips=parseClips(o.clips);layers=parseLayers(o.layers);
+ const starterClip=clips.length===1&&clips[0].mid==='demo';
+ const starterEffects=o.demoEffects===true||(o.demoEffects==null&&starterClip&&demoLayerState(layers,true)===demoLayerState(parseLayers(demoLayers()),true));
+ demoJson=starterClip&&starterEffects?demoLayerState(layers):'';
  markers=(Array.isArray(o.markers)?o.markers:[]).map(Number).filter(x=>isFinite(x)&&x>=0).sort((a,b)=>a-b);compact()}
 const num=(v,d)=>isFinite(+v)?+v:d;
 function parseTracks(a,top){const T=(Array.isArray(a)?a:[]).filter(x=>x&&(x.type==='video'||x.type==='audio')).map(x=>({id:String(x.id),type:x.type,main:!!x.main,mute:!!x.mute,hide:!!x.hide,lock:!!x.lock}));if(top&&!T.some(x=>x.main))T.unshift({id:'main',type:'video',main:true,mute:false,hide:false});return T}
 function parseClips(a){return(Array.isArray(a)?a:[]).filter(c=>c&&med(c.mid)&&trOf(c.tr)).map(c=>{const m=med(c.mid),n=mkClip(m,String(c.tr),num(c.start,0),false);n.id=String(c.id||uid());n.in=Math.max(0,num(c.in,0));n.out=Math.max(n.in+.05,num(c.out,n.out));n.speed=clamp(num(c.speed,1),.1,10);n.curve=Array.isArray(c.curve)&&c.curve.length>=2?c.curve.map(p=>[clamp(num(p[0],0),0,1),clamp(num(p[1],1),.1,10)]):null;n.cvn=String(c.cvn||'').slice(0,20);n.vol=clamp(num(c.vol,100),0,200);n.fin=clamp(num(c.fin,0),0,10);n.fout=clamp(num(c.fout,0),0,10);n.mute=!!c.mute;n.pitch=c.pitch!==false;n.fit=c.fit==='contain'?'contain':'cover';n.blend=BLENDS.some(b=>b[0]===c.blend)?c.blend:'source-over';for(const[p,,mn,mx]of PROPS){n.tf[p]=clamp(num(c.tf&&c.tf[p],n.tf[p]),mn,mx);n.kf[p]=(c.kf&&Array.isArray(c.kf[p])?c.kf[p]:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,0),mn,mx)},k)).sort((a,b)=>a.t-b.t)}n.kf.vol=(c.kf&&Array.isArray(c.kf.vol)?c.kf.vol:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,100),0,200)},k)).sort((a,b)=>a.t-b.t);const an=a=>({t:ANIMS.some(x=>x[0]===(a&&a.t))?a.t:'none',d:clamp(num(a&&a.d,.5),.1,5)});n.ain=an(c.ain);n.aout=an(c.aout);n.freeze=!!c.freeze;n.fd=clamp(num(c.fd,2),.1,60);return n})}
 function parseLayers(a){return(Array.isArray(a)?a:[]).filter(L=>L&&FX[L.type]).map(L=>{const fx=FX[L.type],n=mkL(L.type,0);if(L.type==='sxs'){const ch=cleanChain(L.p&&L.p.chain);if(!ch)return null;n.p.chain=ch;n.p.name=String((L.p&&L.p.name)||ch.name).slice(0,40)}n.id=String(L.id||uid());n.start=Math.max(0,num(L.start,0));n.dur=Math.max(.04,num(L.dur,n.dur));n.full=!!L.full;n.e=ENV.some(x=>x[0]===L.e)?L.e:fx.e;n.mix=clamp(num(L.mix,100),0,200);n.on=L.on!==false;n.seed=num(L.seed,n.seed);if(Number.isFinite(L.row))n.row=L.row;for(const q of fx.p){const v=L.p&&L.p[q.k];if(v==null)continue;if(q.t==='text')n.p[q.k]=String(v).slice(0,60);else if(q.t==='color')n.p[q.k]=/^#[0-9a-f]{6}$/i.test(v)?v:q.v;else if(q.o)n.p[q.k]=q.o.some(x=>x[0]===v)?v:q.v;else n.p[q.k]=clamp(num(v,q.v),q.min,q.max)}if(L.kf&&typeof L.kf==='object'){n.kf={};for(const q of fx.p.filter(kNum).concat([{k:'mix',min:0,max:200}])){const a=L.kf[q.k];if(Array.isArray(a)&&a.length)n.kf[q.k]=a.map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,q.v||0),q.min,q.max)},k)).sort((a,b)=>a.t-b.t)}}return n}).filter(Boolean)}
-function demoProject(){tracks=[{id:'main',type:'video',main:true,mute:false,hide:false}];clips=[mkClip(DEMO,'main',0,true)];markers=[1,2,3,4,5,6,7];userMarked=false;layers=demoLayers();demoJson=JSON.stringify(layers)}
+function demoProject(){tracks=[{id:'main',type:'video',main:true,mute:false,hide:false}];clips=[mkClip(DEMO,'main',0,true)];markers=[1,2,3,4,5,6,7];userMarked=false;layers=demoLayers();demoJson=demoLayerState(layers)}
 
 // ===== Воспроизведение =====
 function updBtn(){$('#play').innerHTML=playing?'<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 2h3.5v12H3zM9.5 2H13v12H9.5z" fill="currentColor"/></svg>':'<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z" fill="currentColor"/></svg>';$('#play').setAttribute('aria-label',playing?'Пауза':'Играть')}
@@ -412,8 +522,8 @@ function drawMediaThumbs(){for(const cvs of grid.querySelectorAll('canvas[data-m
 grid.addEventListener('click',e=>{const pcb=e.target.closest('[data-pc]');if(pcb){pcClick(pcb.dataset.pc);return}if(e.target.closest('#saveFx')){saveFxPreset();return}const df=e.target.closest('[data-delf]');if(df){e.stopPropagation();const k=+df.dataset.delf,p0=fxPresets[k];if(df.dataset.sure){fxPresets.splice(k,1);saveFxPresets();renderGrid();toast('Пресет удалён')}else{df.dataset.sure='1';df.textContent='?';toast(`Нажми ещё раз, чтобы удалить «${p0?p0.name:''}»`);setTimeout(()=>{if(df.isConnected){delete df.dataset.sure;df.textContent='×'}},3000)}return}
  const dp=e.target.closest('[data-delp]');if(dp){e.stopPropagation();const k=+dp.dataset.delp,p0=userPresets[k];if(dp.dataset.sure){userPresets.splice(k,1);saveUserPresets();renderGrid();toast('Пресет удалён')}else{dp.dataset.sure='1';dp.textContent='?';toast(`Нажми ещё раз, чтобы удалить «${p0?p0.name:''}»`);setTimeout(()=>{if(dp.isConnected){delete dp.dataset.sure;dp.textContent='×'}},3000)}return}
  const c=e.target.closest('.card[data-i]');if(c){addFromCatalog(items()[+c.dataset.i],tab,t);return}
- const mc=e.target.closest('.card[data-m]');if(mc){const m=med(mc.dataset.m);if(m.missing){$('#file').click();return}ensureCtx();const cl=placeMedia(m,isVis(m)?null:'newa',t);if(cl){sel={k:'c',id:cl.id};if(aspect==='orig')setSize();push();tl();insp();dirty=true}return}
- const b=e.target.closest('button');if(!b)return;const id=b.id;if(id==='imp')$('#file').click();else if(id==='impSet')$('#sfile').click();else if(id==='bfind')findBeats();else if(id==='bapply')beatApply();else if(id==='bcut')cutOnBeats();else if(id==='scAllB')sceneMarkers('all');else if(id==='scSelB')sceneMarkers('sel');else if(id==='scCutB')cutOnScenes();else if(id==='cutsMkB')cutsMarkers();else if(id==='unmarkB')clearMarkers()});
+ const mc=e.target.closest('.card[data-m]');if(mc){const m=med(mc.dataset.m);if(m.missing){openImportDialog();return}ensureCtx();const cl=placeMedia(m,isVis(m)?null:'newa',t);if(cl){sel={k:'c',id:cl.id};if(aspect==='orig')setSize();push();tl();insp();dirty=true}return}
+ const b=e.target.closest('button');if(!b)return;const id=b.id;if(id==='imp')openImportDialog();else if(id==='impSet')$('#sfile').click();else if(id==='bfind')findBeats();else if(id==='bapply')beatApply();else if(id==='bcut')cutOnBeats();else if(id==='scAllB')sceneMarkers('all');else if(id==='scSelB')sceneMarkers('sel');else if(id==='scCutB')cutOnScenes();else if(id==='cutsMkB')cutsMarkers();else if(id==='unmarkB')clearMarkers()});
 function addFromCatalog(it,tb,at){if(!it)return;hovL=[];hovI=null;$('#pvh').textContent='';if(tb==='trans'){const cuts=mainCuts();let best=null;for(const x of cuts)if(Math.abs(x-at)<1.5&&(best===null||Math.abs(x-at)<Math.abs(best-at)))best=x;if(best!==null){addItem(it,best,false,true);toast('Переход поставлен на склейку');return}}addItem(it,at);if(it.c==='my')toast(`«${it.n}» — на весь клип под плейхедом`)}
 $('#sfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const pr=presetFromSetting(await f.text(),f.name),ch=cleanChain(pr);if(!ch)throw new Error('пресет не прошёл проверку');userPresets.push(ch);saveUserPresets();tab='fx';cat='my';renderTabs();toast(`Пресет «${ch.name}» добавлен: узлов шейка — ${ch.stages.length}`+(pr.warn.length?`. Не перенесено: ${pr.warn.join(', ')}`:''))}catch(err){toast('Не получилось прочитать пресет: '+err.message)}};
 grid.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.card')){e.preventDefault();e.stopPropagation();e.target.click()}});
@@ -448,7 +558,31 @@ function drawCards(){if(playing||exporting||offx||!A)return;const cs=[...grid.qu
 
 function drawCardsOld(){if(playing||exporting||!A)return;const cs=[...grid.querySelectorAll('canvas[data-i]')],its=items(),tok=++cardTok;let j=0;const step=()=>{if(tok!==cardTok||playing)return;composite(A);const s0=performance.now();
  while(j<cs.length&&performance.now()-s0<14){const it=its[+cs[j].dataset.i];if(it){let s=A,d=B;for(const[ty,o,dd,en]of it.list){const L=mkL(ty,0,o,dd,en);if(ty==='sxs'){L.dur=(o&&o.chain?o.chain.dur:.73);L.start=t-.12*L.dur}else{L.start=t-.6;L.dur=Math.max(1.2,L.dur)}RUN[ty](s,d,t,1,L.p,L.seed,L);s=d;d=s===B?C:B}const g=cs[j].getContext('2d');g.fillStyle='#000';g.fillRect(0,0,208,117);fitDraw(g,s.c,W,H,208,117)}j++}if(j<cs.length)setTimeout(step,0)};step()}
-function findBeats(){const sEl=$('#bsrc'),c=(sEl&&clipById(sEl.value))||(selClip()&&hasAud(med(selClip().mid))?selClip():beatClips()[0]);if(!c){toast('Нет клипа со звуком — добавь музыку или видео со звуком');return}const m=med(c.mid);if(m.audio===null){toast('Звук ещё анализируется — подожди пару секунд');return}if(!m.audio){toast('В этом клипе нет звука');return}markers=beatsFrom(c);userMarked=true;push();tl();const b=$('#bcnt');if(b)b.textContent='Меток: '+markers.length;toast(`Найдено битов: ${markers.length}`)}
+function findBeats() {
+  const source = $('#bsrc');
+  const selected = selClip();
+  const clip = (source && clipById(source.value)) || (selected && hasAud(med(selected.mid)) ? selected : beatClips()[0]);
+  if (clip) setBeatsFromClip(clip);
+  else toast('Добавь музыку или видео со звуком');
+}
+async function setBeatsFromClip(clip) {
+  const m = med(clip.mid);
+  if (!m || m.missing) { toast('Файл клипа не найден'); return; }
+  if (m.audio === null) {
+    const project = projId;
+    toast('Анализируем звук…');
+    try { await analyze(m); } catch { toast('Не удалось обработать звук'); return; }
+    if (project !== projId || !clips.includes(clip)) return;
+  }
+  if (!m.audio) { toast('В этом клипе нет звука'); return; }
+  markers = beatsFrom(clip);
+  userMarked = true;
+  push();
+  tl();
+  const count = $('#bcnt');
+  if (count) count.textContent = 'Меток: ' + markers.length;
+  toast(`Найдено битов: ${markers.length}`);
+}
 function beatApply(){if(!markers.length){toast('Сначала поставь метки: «Найти биты» или клавиша M');return}const v=$('#bfx').value,ev=+$('#bev').value,it0=v[0]==='t'?TRANS[+v.slice(1)]:v[0]==='p'?presetItems()[+v.slice(1)]:FXI[+v.slice(1)],it={...it0,list:it0.list.map(x=>x[0]==='sxs'?[x[0],{...x[1],fit:'beat'},x[2],x[3],x[4]]:x)};let n=0;markers.forEach((m,i)=>{if(i%ev)return;addItem(it,m,true,v[0]==='t');n++});push();tl();insp();dirty=true;toast(`Поставлено на ${n} меток`)}
 function cutOnBeats(){if(!markers.length){toast('Сначала поставь метки');return}const tr=mainTr();let n=0;for(const mk of markers){const c=clips.find(x=>x.tr===tr.id&&mk>x.start+.05&&mk<cend(x)-.05);if(c&&splitClip(c,mk))n++}push();tl();insp();dirty=true;toast(n?`Разрезано в ${n} местах`:'Метки не попали внутрь клипов')}
 
@@ -626,7 +760,7 @@ addEventListener('pointerdown',e=>{if(!cmenu.hidden&&!e.target.closest('.cmenu')
 addEventListener('blur',hideMenu);
 tlin.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});
 tlin.addEventListener('drop',e=>{e.preventDefault();e.stopPropagation();$('#stage').classList.remove('dragging');const rr=e.target.closest('[data-tr]'),at=Math.max(0,lx(e)/pps),tgt=rr?rr.dataset.tr:null;
- if(e.dataTransfer.files&&e.dataTransfer.files.length){importFiles([...e.dataTransfer.files],{at,tgt});return}const d=e.dataTransfer.getData('text/plain');if(!d.startsWith('shaker-media:'))return;const m=med(d.slice(13));if(!m)return;ensureCtx();const c=placeMedia(m,tgt,at);if(c){sel={k:'c',id:c.id};if(aspect==='orig')setSize();push();tl();insp();dirty=true}});
+ if(e.dataTransfer.files&&e.dataTransfer.files.length){if(!IS_TAURI)importFiles([...e.dataTransfer.files],{at,tgt});return}const d=e.dataTransfer.getData('text/plain');if(!d.startsWith('shaker-media:'))return;const m=med(d.slice(13));if(!m)return;ensureCtx();const c=placeMedia(m,tgt,at);if(c){sel={k:'c',id:c.id};if(aspect==='orig')setSize();push();tl();insp();dirty=true}});
 
 // ===== Панель инструментов таймлайна =====
 const TB=[['split','Разрезать','split'],['del','Удалить','del'],['dup','Дублировать','dup'],['freeze','Стоп-кадр','freeze'],['detach','Отделить звук','detach'],'|',['undo','Отменить','undo'],['redo','Повторить','redo'],'|',['mark','Флажок на плейхед','marker'],['scene','Флажки на смены кадров','scAll'],['wand','Найти биты по звуку','beats'],['unmark','Убрать все флажки','unmark'],'|',['mag','Прилипание','snap'],['link','Магнит основной дорожки (клипы встык)','magnet']];
@@ -642,6 +776,8 @@ function addMarker(){const m=Math.round(t*100)/100;if(markers.some(x=>Math.abs(x
 function op(a){if((a==='del'||a==='dup')&&msel.size>1){if(a==='dup'){const{cs,ls}=selItems();copySel(false);const end=Math.max(...cs.map(cend),...ls.map(L=>L.full?0:L.start+L.dur));pasteAt(end);return}const{cs,ls}=selItems();let n=0;for(const c of cs){if(trLocked(c))continue;clips.splice(clips.indexOf(c),1);dropEl(c.id);n++}for(const L of ls){layers.splice(layers.indexOf(L),1);n++}sel=null;msel=new Set();compact();cleanTracks();push();tl();insp();dirty=true;toast(`Удалено: ${n}`);return}
  const L=selLayer();if(L){layerAct(a==='del'?'del':a==='dup'?'dup':a==='split'?'split':'');return}
  const s=selClip(),c=a==='split'||a==='freeze'?clipUnder(t):s;if(!c){if(a==='split')toast('Под плейхедом нет клипа');return}if(trLocked(c)){toast('Дорожка заблокирована');return}const m=med(c.mid);
+ if(a==='detach'&&IS_TAURI&&m?.kind==='video'&&m.audio===null&&!m.missing&&!onATr(c)){
+  const project=projId;toast('Анализируем звук…');analyze(m).then(()=>{if(project===projId&&selClip()===c&&!c.mute)op(a)},()=>toast('Не удалось обработать звук'));return}
  if(a==='split'){const n=splitClip(c,t);if(!n)return;sel={k:'c',id:n.id}}
  else if(a==='del'){clips.splice(clips.indexOf(c),1);dropEl(c.id);sel=null;compact();cleanTracks()}
  else if(a==='dup'){const n=clone(c);n.id=uid();if(isMainC(c)&&!magnet){n.start=cend(c);if(overlaps(c.tr,n.start,cend(n),n)){let e2=0;for(const y of clips)if(y.tr===c.tr)e2=Math.max(e2,cend(y));n.start=e2}clips.push(n)}else if(isMainC(c)){n.start=c.start+.0005;clips.splice(clips.indexOf(c)+1,0,n);compact()}else{n.start=cend(c);clips.push(n);if(overlaps(n.tr,n.start,cend(n),n))n.tr=newTrack(trOf(c.tr).type).id}sel={k:'c',id:n.id}}
@@ -712,7 +848,9 @@ function inspClip(c){const m=med(c.mid)||{kind:'x',name:'?'},vis=isVis(m)&&!onAT
  else if(insTab==='anim'){const ag=(k,cur)=>`<div class="angrid">${ANIMS.map(([v,n])=>`<button data-anv="${k}:${v}" class="${v===cur?'on':''} a-${v}${k==='aout'?' out':''}" title="${n}"><i>${ic(v,22)}</i><span>${n}</span></button>`).join('')}</div>`;
   b=`<div class="sec"><h4>${ic('slideR',14)} Вход</h4>${ag('ain',c.ain.t)}${sl('data-an','ain.d','Длительность, с',.1,3,c.ain.d,.05)}</div><div class="sec"><h4>${ic('slideL',14)} Выход</h4>${ag('aout',c.aout.t)}${sl('data-an','aout.d','Длительность, с',.1,3,c.aout.d,.05)}</div><p class="hint" style="margin:0 12px 10px">Нажми на анимацию — она сразу проиграется в плеере.</p>`}
  else if(insTab==='speed'){const D=cdur(c);b=`<div class="sec"><div class="seg"><button data-sm="norm" class="${c.curve?'':'on'}">Обычная</button><button data-sm="curve" class="${c.curve?'on':''}">Кривые</button></div>`+(c.curve?`<div class="chips">${CURVES.map(([n],i)=>`<button data-cp="${i}" class="${c.cvn===n?'on':''}">${n}</button>`).join('')}</div><canvas id="crv" width="560" height="300"></canvas><p class="hint">Тяни точки вверх — быстрее, вниз — медленнее. Двойной клик — добавить или убрать точку.</p>${sl('data-spd','spd','Базовая скорость',-1,1,Math.log10(c.speed),.01,(+c.speed.toFixed(2))+'x')}`:sl('data-spd','spd','Скорость',-1,1,Math.log10(c.speed),.01,(+c.speed.toFixed(2))+'x'))+`<p class="mu" style="margin:0 0 8px">Длительность: ${fmtS(D)} (исходник ${fmtS(c.out-c.in)})</p><label class="chk"><input type="checkbox" data-cb="pitch" ${c.pitch!==false?'checked':''}>Сохранять высоту тона</label></div>`}
- else if(insTab==='audio'){b=`<div class="sec"><div class="kr">${sl('data-cv','vol','Громкость, %',0,200,Math.round(c.kf.vol.length?kfAt(c.kf.vol,u,c.vol):c.vol),1)}<button class="kfb${kfIdx(c,'vol',u)>=0?' on':''}${c.kf.vol.length?' has':''}" data-kf="vol" title="Ключевой кадр громкости" aria-label="Ключевой кадр">◆</button></div>${sl('data-cv','fin','Плавное появление, с',0,5,c.fin,.1)}${sl('data-cv','fout','Плавное затухание, с',0,5,c.fout,.1)}<label class="chk"><input type="checkbox" data-cb="mute" ${c.mute?'checked':''}>Выключить звук клипа</label><div class="acts">${m.kind==='video'&&!c.mute&&!onATr(c)?'<button data-ca="detach">Отделить звук</button>':''}<button data-ca="beats">Биты из этого клипа</button></div>${m.audio===null?'<p class="hint" style="margin-top:8px">Звук ещё анализируется…</p>':m.audio===false?'<p class="hint" style="margin-top:8px">В файле нет звука.</p>':''}</div>`}
+ else if(insTab==='audio'){
+  const showWaveform = IS_TAURI && m.audio === null && !m.missing && !pendingAudio.has(m);
+  b=`<div class="sec"><div class="kr">${sl('data-cv','vol','Громкость, %',0,200,Math.round(c.kf.vol.length?kfAt(c.kf.vol,u,c.vol):c.vol),1)}<button class="kfb${kfIdx(c,'vol',u)>=0?' on':''}${c.kf.vol.length?' has':''}" data-kf="vol" title="Ключевой кадр громкости" aria-label="Ключевой кадр">◆</button></div>${sl('data-cv','fin','Плавное появление, с',0,5,c.fin,.1)}${sl('data-cv','fout','Плавное затухание, с',0,5,c.fout,.1)}<label class="chk"><input type="checkbox" data-cb="mute" ${c.mute?'checked':''}>Выключить звук клипа</label><div class="acts">${m.kind==='video'&&!c.mute&&!onATr(c)?'<button data-ca="detach">Отделить звук</button>':''}<button data-ca="beats">Биты из этого клипа</button>${showWaveform?'<button data-ca="waveform">Показать звуковую волну</button>':''}</div>${m.missing?'<p class="hint" style="margin-top:8px">Файл клипа не найден.</p>':m.audio===null&&!showWaveform?'<p class="hint" style="margin-top:8px">Звук анализируется…</p>':m.audio===false?'<p class="hint" style="margin-top:8px">В файле нет звука.</p>':''}</div>`}
  if(insTab==='audio'&&c.kf.vol.length)b+=ezHtml({kf:{vol:c.kf.vol}},u);
  inspEl.innerHTML=`<div class="rh"><i style="background:${m.kind==='audio'||onATr(c)?'#2f8a5a':m.kind==='image'?'#5a4fa0':'#2c7580'}"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.name)}${c.freeze?' · стоп-кадр':''}</span><span class="sp"></span><small>${fmtS(cdur(c))}</small></div><nav class="itabs">${tabs.map(([k,n])=>`<button data-it="${k}" class="${k===insTab?'on':''}">${n}</button>`).join('')}</nav>${b}
  <div class="sec"><div class="acts"><button data-ca="split">Разрезать</button><button data-ca="dup">Дублировать</button>${vis&&m.kind!=='image'&&m.kind!=='comp'&&!c.freeze?'<button data-ca="freeze">Стоп-кадр</button>':''}${m.kind==='comp'?'<button data-ca="unComp">Разобрать сборный клип</button>':''}${msel.size>1?'<button data-ca="mkComp">Собрать выделенное в сборный клип</button>':''}<button data-ca="del" class="dan">Удалить</button></div></div>`;
@@ -763,7 +901,7 @@ inspEl.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)ret
  if(ds.it){insTab=ds.it;insp();return}
  if(ds.anv){const[k,v]=ds.anv.split(':');c[k].t=v;push();insp();dirty=true;if(v!=='none'){const st=k==='ain'?c.start:Math.max(c.start,cend(c)-c[k].d-.15);pause();seek(st);play();clearTimeout(anPv);anPv=setTimeout(()=>{if(playing)pause();seek(st)},(c[k].d+.35)*1000)}return}
  if(ds.ca==='mkComp'||ds.ca==='unComp'){runAction(ds.ca);return}
- if(ds.ca){if(ds.ca==='beats'){const m=med(c.mid);if(!m.audio){toast(m.audio===null?'Звук ещё анализируется':'В клипе нет звука');return}markers=beatsFrom(c);userMarked=true;push();tl();toast(`Найдено битов: ${markers.length}`);return}if(ds.ca==='split'||ds.ca==='freeze'){sel={k:'c',id:c.id}}op(ds.ca);return}
+ if(ds.ca){if(ds.ca==='beats'){setBeatsFromClip(c);return}if(ds.ca==='waveform'){const m=med(c.mid);if(m&&!m.missing){analyze(m).catch(()=>toast('Не удалось обработать звук'));insp()}return}if(ds.ca==='split'||ds.ca==='freeze'){sel={k:'c',id:c.id}}op(ds.ca);return}
  if(ds.kf==='vol'){const a=c.kf.vol,i=kfIdx(c,'vol',u);if(i>=0){const v=kfAt(a,u,c.vol);a.splice(i,1);if(!a.length)c.vol=Math.round(v)}else kfSet(a,u,kfAt(a,u,c.vol));push();insp();tl();dirty=true;return}
  if(ds.kf){const p=ds.kf,i=kfIdx(c,p,u);if(i>=0){c.kf[p].splice(i,1);if(!c.kf[p].length)c.tf[p]=valAt(c,p,u)}else{const v=valAt(c,p,u);c.kf[p].push({t:u,v});c.kf[p].sort((a,b)=>a.t-b.t)}push();insp();tl();dirty=true;return}
  if('kall' in ds){const allOn=PROPS.every(([p])=>kfIdx(c,p,u)>=0);for(const[p]of PROPS){const i=kfIdx(c,p,u);if(allOn){c.kf[p].splice(i,1);if(!c.kf[p].length)c.tf[p]=valAt(c,p,u)}else if(i<0){c.kf[p].push({t:u,v:valAt(c,p,u)});c.kf[p].sort((a,b)=>a.t-b.t)}}push();insp();tl();dirty=true;return}
@@ -807,7 +945,22 @@ function setName(v){pname=v.slice(0,60)||'Проект';$('#pname').value=pname;
 $('#pname').oninput=e=>setName(e.target.value);
 $('#bOpen').innerHTML=ic('open',16)+'<span>Импорт</span>';$('#bSaveP').innerHTML=ic('save',16)+'<span>Сохранить в файл</span>';$('#bLoadP').innerHTML=ic('open',16)+'<span>Открыть файл</span>';
 $('#bProj').innerHTML=ic('proj',16)+'<span>Проекты</span>';$('#bNew').innerHTML='<span style="font-size:17px;line-height:1">+</span><span>Новый</span>';$('#bProj').onclick=projectsUI;$('#bKeys').innerHTML=ic('kbd',16)+'<span>Клавиши</span>';$('#bKeys').onclick=()=>keysUI();$('#bNew').onclick=newProject;
-$('#bOpen').onclick=()=>$('#file').click();$('#bLoadP').onclick=()=>$('#pfile').click();
+let importPickerOpen=false;
+async function openImportDialog() {
+  if (!IS_TAURI) { $('#file').click(); return; }
+  if (importPickerOpen) return;
+  importPickerOpen = true;
+  const project = projId;
+  try {
+    const paths = await window.shaker.openMedia();
+    if (paths?.length && project === projId) await importMediaPaths(paths);
+  } catch {
+    toast('Не удалось открыть файлы');
+  } finally {
+    importPickerOpen = false;
+  }
+}
+$('#bOpen').onclick=openImportDialog;$('#bLoadP').onclick=()=>$('#pfile').click();
 $('#file').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)importFiles(f)};
 const safeName=()=>pname.replace(/[^\p{L}\p{N} _-]+/gu,'').trim().slice(0,40)||'edit';
 $('#bSaveP').onclick=async()=>{if(!dl){toast('Проект и так сохраняется автоматически');return}try{await dl.save({filename:safeName()+'.json',data:JSON.stringify(projData())});toast('Проект сохранён'+(lastPath?': '+lastPath:''))}catch(e){if(!e||e.code!=='declined')toast('Не получилось сохранить файл')}};
@@ -815,7 +968,25 @@ $('#pfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f
 const stage=$('#stage');
 addEventListener('dragover',e=>{e.preventDefault();if(e.dataTransfer.types.includes('Files'))stage.classList.add('dragging')});
 addEventListener('dragleave',e=>{if(!e.relatedTarget)stage.classList.remove('dragging')});
-addEventListener('drop',e=>{e.preventDefault();stage.classList.remove('dragging');if(e.dataTransfer.files.length)importFiles([...e.dataTransfer.files])});
+addEventListener('drop',e=>{e.preventDefault();stage.classList.remove('dragging');if(!IS_TAURI&&e.dataTransfer.files.length)importFiles([...e.dataTransfer.files])});
+if (IS_TAURI) {
+  const unlistenDrop = window.shaker.onMediaDropped(({paths, x, y}) => {
+    stage.classList.remove('dragging');
+    if (!paths?.length) return;
+    const scale = window.devicePixelRatio || 1;
+    const clientX = x / scale;
+    const target = document.elementFromPoint(clientX, y / scale);
+    const hint = target && tlin.contains(target) ? {
+      at: Math.max(0, lx({clientX}) / pps),
+      tgt: target.closest('[data-tr]')?.dataset.tr || null,
+    } : undefined;
+    importMediaPaths(paths, hint);
+  }).catch(() => {});
+  const unlistenDrag = window.shaker.onFileDrag(type => stage.classList.toggle('dragging', type === 'enter' || type === 'over')).catch(() => {});
+  addEventListener('pagehide', () => {
+    Promise.all([unlistenDrop, unlistenDrag]).then(listeners => listeners.forEach(unlisten => unlisten?.()));
+  }, {once: true});
+}
 
 // ===== Проекты: создать, открыть, переименовать, копия, удалить =====
 function resetState(){pause();for(const id of[...els.keys()])dropEl(id);for(const m of media)if(!m.missing)mediaCache.set(m.id,m);media=[];tracks=[{id:'main',type:'video',main:true,mute:false,hide:false}];clips=[];layers=[];comps.clear();markers=[];userMarked=false;sel=null;hist=[];hi=-1;hovL=[];aspect='orig';res=720;bgMode='blur';t=0;demoJson='';magnet=true;msel=new Set()}
@@ -849,10 +1020,10 @@ function modal(h,b,acts,wide){$('.mcard').className='mcard'+(wide?' wide':'');$(
 const closeM=()=>{if(document.activeElement&&$('#modal').contains(document.activeElement))document.activeElement.blur();$('#modal').hidden=true;const v=$('#mb video');if(v)v.pause()};
 // Качество экспорта (без FFmpeg). «Без потерь» — кадры PNG в MOV, пишутся прямо на диск (только в программе .exe).
 const CAN_LL=IS_APP&&!!(window.shaker&&window.shaker.wOpen)&&typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap!=='undefined';
-const EXP_Q=()=>[...(HAS_WC?[['hq','Максимальное — визуально без потерь (MP4 H.264, для TikTok)']]:[]),...(CAN_LL?[['lossless','Без потерь, 1 в 1 по пикселям (MOV PNG + PCM, огромный файл)']]:[]),['std','Обычное — по битрейту (MP4)']];
+const EXP_Q=()=>[...(HAS_WC?[['hq','Максимальное — визуально без потерь (MP4 H.264, для TikTok)']]:[]),...(CAN_LL?[['lossless','Без потерь, 1 в 1 по пикселям (MOV PNG + PCM, огромный файл)']]:[]),...(MT||HAS_WC?[['std',IS_TAURI?'Обычное — по битрейту (MP4 или WebM)':'Обычное — по битрейту (MP4)']]:[])];
 const QGB={hq:[.3,.45],lossless:[3,6]};
 const hqBps=(w,h,fr)=>Math.round(clamp(w*h*fr*.9,20e6,160e6));// ГБ на минуту для 1080p 30 к/с (зависит от картинки)
-$('#exp').onclick=()=>{if(exporting)return;if(!MT&&!HAS_WC){toast('Этот браузер не записывает видео — открой в Chrome или Edge');return}pause();ensureCtx();const miss=clips.some(c=>{const m=med(c.mid);return!m||m.missing}),D=projDur(),QS=EXP_Q();if(!QS.some(x=>x[0]===expCfg.q))expCfg.q=QS[0][0];
+$('#exp').onclick=()=>{if(exporting)return;const QS=EXP_Q();if(!QS.length){toast('В этом окне экспорт видео недоступен');return}pause();ensureCtx();const miss=clips.some(c=>{const m=med(c.mid);return!m||m.missing}),D=projDur();if(!QS.some(x=>x[0]===expCfg.q))expCfg.q=QS[0][0];
  const sz=()=>{const q=$('#eq').value,k=$('#eb').value==='custom'?+$('#ebc').value||0:+$('#eb').value,rs=+$('#er').value,fr=+$('#efp').value,a=W/H,w=a>=1?Math.round(rs*a/2)*2:rs,h=a>=1?rs:Math.round(rs/a/2)*2,f=w*h*fr/(1920*1080*30)*D/60,gb=v=>v>=1?v.toFixed(1)+' ГБ':Math.round(v*1024)+' МБ';
   $('#eratew').hidden=q!=='std';$('#ebcw').hidden=q!=='std'||$('#eb').value!=='custom';
   $('#einfo').textContent=q==='std'?`${w}×${h} · ${Math.round(k).toLocaleString('ru-RU')} кбит/с · ≈ ${(k*D/8/1024).toFixed(1)} МБ на ${fmtTC(D)}`:`${w}×${h} · ${fr} к/с · размер ≈ ${gb(QGB[q][0]*f)}–${gb(QGB[q][1]*f)} на ${fmtTC(D)}`;
@@ -861,7 +1032,7 @@ $('#exp').onclick=()=>{if(exporting)return;if(!MT&&!HAS_WC){toast('Этот бр
  modal('Экспорт',`<label class="f"><span>Название</span><input type="text" id="en" value="${esc(pname)}" maxlength="60"></label>${selc('id','eq','Качество',QS,expCfg.q)}<p class="mu" id="eqh" style="margin:-4px 0 10px"></p><div class="g2">${selc('id','er','Разрешение',EXP_RES,String(expCfg.res))}${selc('id','efp','Частота кадров',PFPS.map(v=>[String(v),v+' к/с']),String(expCfg.fps))}</div><div id="eratew">${selc('id','eb','Битрейт',EXP_BR,String(expCfg.kbps))}</div><label class="f" id="ebcw"><span>Свой битрейт, кбит/с</span><input type="number" id="ebc" min="1000" max="150000" step="1000" value="${+expCfg.custom||30000}"></label><p class="mu" id="einfo" style="margin:0 0 6px"></p><p class="mu" style="margin:0">Частоту кадров ставь как у исходника (обычно 30 или 60) — так движение будет самым плавным.</p><p class="hint" id="ewarn" style="margin:6px 0 0;color:#ffcf6b">2K и 4K считаются дольше — это нормально, качество и плавность не пострадают.</p>${miss?'<p style="margin:6px 0 0;color:#ff8a7a">Некоторые файлы не найдены — эти куски будут чёрными.</p>':''}`,[['Отмена',closeM],['Экспорт',startExport,'acc']]);
  for(const id of['eq','er','efp','eb','ebc'])$('#'+id).addEventListener('input',sz);sz()};
 async function startExport(){setName($('#en').value);const q=$('#eq').value,r=+$('#er').value,ebv=$('#eb').value,cus=clamp(+$('#ebc').value||30000,1000,150000);fps=+$('#efp').value;const kbps=ebv==='custom'?cus:+ebv;expCfg={q,res:String(r),fps:String(fps),kbps:ebv,custom:cus};try{localStorage.setItem('shaker:export',JSON.stringify(expCfg))}catch(e){}
- let out=null;if(q==='lossless'&&CAN_LL){const pk=await window.shaker.outPick({name:safeName()+'.mov',ext:'mov'});if(!pk||!pk.ok)return;out=pk.path}
+ let out=null;if(q==='lossless'&&CAN_LL){try{const pk=await window.shaker.outPick({name:safeName()+'.mov',ext:'mov'});if(!pk||!pk.ok)return;out=pk.path}catch{toast('Не удалось выбрать файл для экспорта');return}}
  expPrevRes=res;pvLock=true;res=r;setSize(true);sel=null;hovL=[];insp();tl();if(out){await exportMov(out);return}const hq=q==='hq',kb=hq?Math.round(hqBps(W,H,fps)/1000):kbps;if(HAS_WC){const r2=await exportOffline(kb,hq);if(r2!=='fallback')return}startRT(Math.min(kb,150000))}
 async function startRT(kbps){const mt=pickMime(Math.min(W,H));if(!mt){restoreRes();closeM();toast('Этот браузер не записывает видео — открой в Chrome или Edge');return}const stream=cv.captureStream(fps);if(xdest)xdest.stream.getAudioTracks().forEach(tr=>stream.addTrack(tr));
  lastExt=mt.includes('mp4')?'mp4':'webm';chunks=[];try{rec=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:kbps*1000,audioBitsPerSecond:320000,videoBitrateMode:'constant'})}catch(e){rec=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:kbps*1000})}rec._mt=mt;rec._kbps=kbps;rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};rec.onstop=done;
@@ -998,7 +1169,15 @@ function cancelExp(){exporting=false;if(rec){rec.onstop=null;if(rec.state!=='ina
 function done(){const mt=(rec&&rec._mt)||MT;showDone(new Blob(chunks,{type:mt.split(';')[0]}),rec&&rec._kbps,'')}
 function showDone(blob,kb,extra){const ew=W,eh=H;lastBlob=blob;restoreRes();const url=URL.createObjectURL(lastBlob);modal('Готово',`<video controls playsinline src="${url}"></video><p class="mu">${esc(safeName())}.${lastExt} · ${ew}×${eh} · ${fps} к/с${kb?' · '+kb.toLocaleString('ru-RU')+' кбит/с':''} · ${(lastBlob.size/1048576).toFixed(1)} МБ${extra||''}</p><p class="mu" id="dlmsg" style="margin:0"></p>`,[['Закрыть',closeM],['Сохранить видео',saveFile,'acc']])}
 async function saveFile(){const m=$('#dlmsg');if(!dl){m.textContent='Сохранение недоступно в этом окне.';return}try{m.textContent='Сохраняю…';await dl.save({filename:safeName()+'.'+lastExt,data:lastBlob});if(lastPath&&IS_APP){m.innerHTML='Сохранено: '+esc(lastPath)+' <button id="sif" style="margin-left:6px">Показать в папке</button>';$('#sif').onclick=()=>window.shaker.showInFolder(lastPath)}else m.textContent='Файл сохранён.'}catch(e){const c=e&&e.code;m.textContent=c==='declined'?'Сохранение отменено.':c==='rate_limited'?'Подожди пару секунд и нажми ещё раз.':c==='host_unavailable'?'Это приложение не сохраняет файлы — открой страницу в браузере.':'Не получилось сохранить файл.'}}
-if(IS_APP){dl={save:async({filename,data})=>{const ext=filename.split('.').pop(),buf=data instanceof Blob?await data.arrayBuffer():typeof data==='string'?new TextEncoder().encode(data).buffer:data,r=await window.shaker.saveFile(filename,ext,buf);if(!r||!r.ok)throw{code:'declined'};lastPath=r.path;return{status:'saved'}}}}
+if(IS_APP){dl={save:async({filename,data})=>{
+ const ext=filename.split('.').pop();
+ let payload=data;
+ if(typeof data==='string')payload=new TextEncoder().encode(data).buffer;
+ if(data instanceof Blob&&!window.shaker.acceptsBlob)payload=await data.arrayBuffer();
+ const result=await window.shaker.saveFile(filename,ext,payload);
+ if(!result?.ok)throw{code:'declined'};
+ lastPath=result.path;return{status:'saved'};
+}}}
 else if(window.claude&&window.claude.use)window.claude.use('downloads').then(x=>{dl=x}).catch(()=>{});
 
 // для автопроверок: перейти к времени и отрисовать кадр
@@ -1070,7 +1249,7 @@ const CORE=[
  KA('cutsMk','Флажки на все склейки','Флажки',[],cutsMarkers),
  KA('newProj','Новый проект','Проект',['Ctrl+Alt+KeyN'],newProject),
  KA('projects','Список проектов','Проект',['Ctrl+KeyO'],projectsUI),
- KA('import','Импорт файлов','Проект',['Ctrl+KeyI'],()=>$('#file').click()),
+ KA('import','Импорт файлов','Проект',['Ctrl+KeyI'],openImportDialog),
  KA('saveFile','Сохранить проект в файл','Проект',['Ctrl+KeyS'],()=>$('#bSaveP').click()),
  KA('export','Экспорт видео','Проект',['Ctrl+KeyE'],()=>$('#exp').click()),
  KA('keys','Окно горячих клавиш','Проект',['Ctrl+KeyK'],()=>keysUI()),

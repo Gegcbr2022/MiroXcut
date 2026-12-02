@@ -33,7 +33,7 @@ async function probeFps(v){if(!('requestVideoFrameCallback' in v))return 30;cons
   const cb=(now,m)=>{if(done)return;ts.push(m.mediaTime);if(ts.length>=14){fin();return}v.requestVideoFrameCallback(cb)};v.requestVideoFrameCallback(cb);v.play().catch(fin);setTimeout(fin,2500)});v.pause();
  const ds=[];for(let i=1;i<ts.length;i++){const d=ts[i]-ts[i-1];if(d>.004)ds.push(d)}if(ds.length<4)return 30;const d0=Math.min(...ds),c=[23.976,24,25,29.97,30,48,50,59.94,60,90,120];
  let best=30,be=1e9;for(const f of c){const e=Math.abs(1/f-d0);if(e<be){be=e;best=f}}return best}
-async function detect(url,dur,sens,onp,dbg){const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.src=url;
+async function detect(url,dur,sens,onp,dbg){const v=document.createElement('video');if(window.shaker?.runtime==='tauri')v.crossOrigin='anonymous';v.muted=true;v.playsInline=true;v.preload='auto';v.src=url;
  await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('видео не открылось'));setTimeout(res,10000)});
  dur=dur||v.duration||0;const feat=mkFeat(),fps=await probeFps(v),fd=1/fps,NF=Math.max(1,Math.round(dur*fps));
  // ---- проход 1
