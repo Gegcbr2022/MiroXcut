@@ -1,6 +1,6 @@
 // MiroXcut — главный процесс Electron (окно программы, файлы, сохранение, запись файла экспорта)
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, clipboard } = require('electron');
-const lic = require('./license');
+const lic = require('./license.js');
 const path = require('path');
 const fs = require('fs/promises');
 const fsn = require('fs');
