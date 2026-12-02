@@ -20,7 +20,7 @@
 
 ## Запуск из исходников
 
-Понадобятся Node.js с npm, Rust через `rustup` и [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/). На Windows нужны C++ Build Tools и WebView2. `rustup` выберет версию компилятора из `rust-toolchain.toml`.
+Понадобятся Node.js с npm, Rust через `rustup` и [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/). На Windows нужны C++ Build Tools и WebView2. `rustup` выберет версию компилятора из `rust-toolchain.toml` и автоматически установит цель `wasm32-unknown-unknown` для движка предпросмотра.
 
 В PowerShell из папки проекта:
 

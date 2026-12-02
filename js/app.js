@@ -77,7 +77,7 @@ function cvInt(cu,x){let s=0;for(let i=1;i<cu.length;i++){const a=cu[i-1],b=cu[i
 const cvAvg=cu=>cvInt(cu,1)||1;
 function cdur(c){const m=med(c.mid);if(c.freeze)return c.fd;if(m&&m.kind==='image')return c.out-c.in;return(c.out-c.in)/(c.speed*(c.curve?cvAvg(c.curve):1))}
 const cend=c=>c.start+cdur(c);
-function srcAt(c,u){const m=med(c.mid);if(c.freeze)return c.in;if(m&&m.kind==='image')return 0;if(!c.curve)return c.in+u*c.speed;const D=cdur(c);return c.in+c.speed*D*cvInt(c.curve,clamp(u/D,0,1))}
+function srcAt(c,u){const m=med(c.mid);if(c.freeze)return c.in;if(m&&m.kind==='image')return 0;if(!c.curve)return c.in+u*c.speed;const D=cdur(c);return c.in+c.speed*D*(window.miroTimeline.curveIntegral||cvInt)(c.curve,clamp(u/D,0,1))}
 function rateAt(c,u){if(c.freeze)return 0;if(!c.curve)return c.speed;return c.speed*cvAt(c.curve,clamp(u/cdur(c),0,1))}
 function tlOfSrc(c,s){let a=0,b=cdur(c);for(let i=0;i<32;i++){const m=(a+b)/2;if(srcAt(c,m)<s)a=m;else b=m}return c.start+(a+b)/2}
 
@@ -420,11 +420,12 @@ function sync(){const live=new Set();syncIn(t,1,live,false);
  for(const[id,e]of els){if(live.has(id))continue;if(!anyClip(id)){dropEl(id);continue}if(!e.el.paused)e.el.pause()}}
 function anyClip(id){const f=cs=>cs.some(c=>c.id===id||(med(c.mid)&&med(c.mid).kind==='comp'&&f(med(c.mid).comp.clips)));return f(clips)}
 function syncIn(tt,gm,live,pre){
- for(const c of clips){if(tt<c.start-.8||tt>=cend(c))continue;const m=med(c.mid);
+ for(const c of window.miroTimeline.sync(tracks,clips,tt,cdur)){const m=med(c.mid);
   if(m&&m.kind==='comp'){const p2=pre||tt<c.start,u=Math.max(0,tt-c.start),lt=srcAt(c,u),g=p2?0:gainOf(c,u);withScope(m.comp,lt,()=>syncIn(lt,gm*g,live,p2));continue}
   const e=elFor(c);if(!e)continue;live.add(c.id);const el=e.el;
   if(tt<c.start||pre){if(!el.paused)el.pause();const s0=srcAt(c,Math.max(0,tt-c.start));if(!el.seeking&&Math.abs(el.currentTime-s0)>.05)el.currentTime=s0;if(e.g)e.g.gain.value=0;continue}
-  const u=tt-c.start,src=srcAt(c,u),rate=rateAt(c,u),g=gainOf(c,u)*gm;
+  const u=tt-c.start,ramp=c.curve&&!c.freeze?window.miroTimeline.ramp?.(c.curve,c.in,c.speed,cdur(c),u):null;
+  const src=ramp?ramp[0]:srcAt(c,u),rate=ramp?ramp[1]:rateAt(c,u),g=gainOf(c,u)*gm;
   if(e.g)e.g.gain.value=g;else el.volume=clamp(g,0,1);
   if(playing&&rate>=.0625){const r=clamp(rate,.0625,16);if(Math.abs(el.playbackRate-r)>.01)el.playbackRate=r;el.preservesPitch=c.pitch!==false;if(el.paused){el.currentTime=src;el.play().catch(()=>{})}else if(!el.seeking&&Math.abs(el.currentTime-src)>.45&&performance.now()-(e.sk||0)>1500){e.sk=performance.now();el.currentTime=src}}
   else{if(!el.paused)el.pause();if(!el.seeking&&Math.abs(el.currentTime-src-.001)>(playing?.06:.012))el.currentTime=src+.001}}}
@@ -436,7 +437,7 @@ const sc2=()=>Math.min(W,H)/720;
 function cacheFrame(e,el){const vw=el.videoWidth,vh=el.videoHeight;if(!vw)return;const z=Math.min(1,Math.max(W,H)/Math.max(vw,vh)),cw=Math.max(2,Math.round(vw*z)),ch=Math.max(2,Math.round(vh*z));if(!e.cv){e.cv=document.createElement('canvas')}if(e.cv.width!==cw||e.cv.height!==ch){e.cv.width=cw;e.cv.height=ch}e.cv.getContext('2d').drawImage(el,0,0,cw,ch);e.cvT=el.currentTime}
 function thumbAt(m,s0){if(!m.thumbs||!m.thumbs.length)return null;let b=m.thumbs[0];for(const o of m.thumbs)if(Math.abs(o.t-s0)<Math.abs(b.t-s0))b=o;return[b.c,b.c.width,b.c.height]}
 function compBufs(m){if(!m.bf||m.bf.a.c.width!==W||m.bf.a.c.height!==H)m.bf={a:mkb(),b:mkb(),out:null};return m.bf}
-function renderComp(m,lt){const R=compBufs(m);withScope(m.comp,lt,()=>{composite(R.a,true);let s=R.a,d=R.b;for(const L of lord()){if(!L.on)continue;const k=envL(L,m.dur)*lkv(L,'mix')/100;if(k<=0)continue;RUN[L.type](s,d,t,k,layP(L),L.seed,L);const x=s;s=d;d=x}R.out=s});return R.out}
+function renderComp(m,lt){const R=compBufs(m);withScope(m.comp,lt,()=>{composite(R.a,true);R.out=renderEffects(R.a,R.b,m.dur,false)});return R.out}
 function srcOf(c,u){const m=med(c.mid);if(!m||m.missing)return null;if(m.kind==='comp'){const o=renderComp(m,srcAt(c,u));return[o.c,W,H]}if(m.kind==='demo'){reset(Dm.x);demo(Dm.x,srcAt(c,u));return[Dm.c,W,H]}if(m.kind==='image')return m.img?[m.img,m.w,m.h]:null;if(m.kind!=='video')return null;
  const e=elFor(c);if(!e)return thumbAt(m,srcAt(c,u));const el=e.el,want=srcAt(c,u),ok=el.readyState>=2&&el.videoWidth&&!el.seeking;
  if(ok&&(playing||Math.abs(el.currentTime-want)<(exporting?.08:.5/pfps+.003))){if(e.cvT!==el.currentTime&&((!playing&&!offx?.native)||!e.cv||Math.abs(el.currentTime-e.cvT)>.3))cacheFrame(e,el);return[el,el.videoWidth,el.videoHeight]}
@@ -444,9 +445,50 @@ function srcOf(c,u){const m=med(c.mid);if(!m||m.missing)return null;if(m.kind===
 function drawClip(g,c,u,isMain){const S=srcOf(c,u);if(!S)return;const[src,sw,sh]=S,T=tfAt(c,u);
  if(isMain&&c.fit==='contain'&&bgMode==='blur'){const z=Math.max(W/sw,H/sh)*1.08;g.filter=`blur(${(28*sc2()).toFixed(1)}px) brightness(.62)`;g.setTransform(z,0,0,z,W/2-sw*z/2,H/2-sh*z/2);g.drawImage(src,0,0);reset(g)}
  const fit=c.fit==='contain'?Math.min(W/sw,H/sh):Math.max(W/sw,H/sh);g.globalAlpha=clamp(T.o/100,0,1);g.globalCompositeOperation=c.blend||'source-over';g.setTransform(1,0,0,1,W/2+T.x*W/100,H/2+T.y*H/100);if(T.r)g.rotate(T.r*Math.PI/180);const z=fit*T.s/100;g.scale(z,z);if(T.f)g.filter=T.f;g.drawImage(src,-sw/2,-sh/2);reset(g)}
-function composite(d,clear){const g=d.x;reset(g);if(clear)g.clearRect(0,0,W,H);else{g.fillStyle='#000';g.fillRect(0,0,W,H)}for(const tr of tracks){if(tr.type!=='video'||tr.hide)continue;for(const c of clips)if(c.tr===tr.id&&t>=c.start&&t<cend(c))drawClip(g,c,t-c.start,tr.main)}}
-function envL(L,PD){return L.full?(t<=PD?envRaw(L.e,t/PD):0):envRaw(L.e,(t-L.start)/L.dur)}
-function render(off){composite(A);let s=A,d=B;const PD=projDur(),all=hovL.length&&!playing&&!exporting?lord().concat(hovL):lord();for(const L of all){if(!L.on)continue;const k=L.pv?1:envL(L,PD)*lkv(L,'mix')/100;if(k<=0)continue;RUN[L.type](s,d,t,k,layP(L),L.seed,L);const x=s;s=d;d=x}if(off)return s.c;reset(ctx);ctx.drawImage(s.c,0,0);if(!exporting){drawSel();if(!clips.length){ctx.fillStyle='rgba(255,255,255,.55)';ctx.font=`500 ${Math.round(22*sc2())}px Inter,sans-serif`;ctx.textAlign='center';ctx.fillText('Новый проект — нажми «Импорт» или перетащи видео в окно',W/2,H/2);ctx.textAlign='start'}}}
+function composite(d,clear){
+ const g=d.x;reset(g);
+ if(clear)g.clearRect(0,0,W,H);else{g.fillStyle='#000';g.fillRect(0,0,W,H)}
+ for(const [clip,track] of window.miroTimeline.plan(tracks,clips,t,cdur))drawClip(g,clip,t-clip.start,track.main);
+}
+function envL(L,PD){
+ const normalized=L.full?t/PD:(t-L.start)/L.dur;
+ return (window.miroTimeline.envelope||envRaw)(L.e,normalized);
+}
+function renderEffects(source,output,duration,opaque){
+ let s=source,d=output;
+ const active=window.miroTimeline.effects?.(layers,t,duration)??lord();
+ const all=opaque&&hovL.length&&!playing&&!exporting?active.concat(hovL):active;
+ const maxPasses=opaque?(window.miroGpu?.batchLimit()??0):0;
+ const shaders=[],deferred=[];
+ const swap=()=>{const previous=s;s=d;d=previous};
+ const draw=(effect,strength,params)=>{
+  if(!window.miroRaster?.apply(effect.type,s,d,t,strength,params,effect.seed,effect))RUN[effect.type](s,d,t,strength,params,effect.seed,effect);
+  swap();
+ };
+ const flush=()=>{
+  if(!shaders.length)return;
+  if(window.miroGpu.draw(s,d,shaders))swap();
+  else for(const [effect,strength,params] of deferred)draw(effect,strength,params);
+  shaders.length=deferred.length=0;
+ };
+ for(const effect of all){
+  if(!effect.on)continue;
+  const strength=effect.pv?1:envL(effect,duration)*lkv(effect,'mix')/100;
+  if(strength<=0)continue;
+  const params=layP(effect);
+  if(maxPasses&&batchableEffects.has(effect.type)){
+   const pass=captureEffectShaders(()=>RUN[effect.type](s,d,t,strength,params,effect.seed,effect));
+   if(pass.length){
+    if(shaders.length+pass.length>maxPasses)flush();
+    shaders.push(...pass);
+    deferred.push([effect,strength,params]);
+   }
+  }else{flush();draw(effect,strength,params)}
+ }
+ flush();
+ return s;
+}
+function render(off){composite(A);const s=renderEffects(A,B,projDur(),true);if(off)return s.c;reset(ctx);ctx.drawImage(s.c,0,0);if(!exporting){drawSel();if(!clips.length){ctx.fillStyle='rgba(255,255,255,.55)';ctx.font=`500 ${Math.round(22*sc2())}px Inter,sans-serif`;ctx.textAlign='center';ctx.fillText('Новый проект — нажми «Импорт» или перетащи видео в окно',W/2,H/2);ctx.textAlign='start'}}}
 function clipBox(c){const u=t-c.start,S=srcOf(c,u);if(!S)return null;const[,sw,sh]=S,T=tfAt(c,u),fit=c.fit==='contain'?Math.min(W/sw,H/sh):Math.max(W/sw,H/sh),z=fit*T.s/100,a=T.r*Math.PI/180,cx=W/2+T.x*W/100,cy=H/2+T.y*H/100;return[[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>{const x=i*sw*z/2,y=j*sh*z/2;return[cx+x*Math.cos(a)-y*Math.sin(a),cy+x*Math.sin(a)+y*Math.cos(a)]})}
 function drawSel(){const c=selClip();if(!c||onATr(c)||!isVis(med(c.mid))||t<c.start||t>=cend(c)||playing)return;const P=clipBox(c);if(!P)return;ctx.strokeStyle='#22d3e6';ctx.lineWidth=2*sc2();ctx.setLineDash([8*sc2(),5*sc2()]);ctx.beginPath();P.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.stroke();ctx.setLineDash([])}
 // Качество превью: картинка в плеере считается в меньшем размере (эффекты легче в 2–4 раза). Экспорт всегда в полном.
@@ -527,7 +569,7 @@ function demoProject(){tracks=[{id:'main',type:'video',main:true,mute:false,hide
 
 // ===== Воспроизведение =====
 function updBtn(){$('#play').innerHTML=playing?'<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 2h3.5v12H3zM9.5 2H13v12H9.5z" fill="currentColor"/></svg>':'<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z" fill="currentColor"/></svg>';$('#play').setAttribute('aria-label',playing?'Пауза':'Играть')}
-function play(){if(playing)return;pcStop();ensureCtx();hovL=[];if(t>=projDur()-.02)t=0;playing=true;rEma=0;rGood=0;if(pcHas(Math.floor(t*pfps+1e-6)))pvS=1;if(pq==='auto')setSize(true);clk0=performance.now();tl0=t;updBtn()}
+function play(){if(playing)return;pcStop();ensureCtx();hovL=[];$('#pvh').textContent='';if(t>=projDur()-.02)t=0;playing=true;previewFrame=-1;rEma=0;rGood=0;if(pcHas(Math.floor(t*pfps+1e-6)))pvS=1;if(pq==='auto')setSize(true);clk0=performance.now();tl0=t;updBtn()}
 function pause(){if(!playing)return;playing=false;for(const e of els.values())if(!e.el.paused)e.el.pause();if(pq==='auto')setSize(true);updBtn();dirty=true;scheduleCards();inspSoon()}
 function seek(x){pcStop();t=clamp(x,0,projDur());if(playing){clk0=performance.now();tl0=t}dirty=true;scheduleCards();inspSoon()}
 function inspSoon(){if(!(selClip()||selLayer())||playing)return;clearTimeout(inspT);inspT=setTimeout(()=>{if(!drag||drag.k==='seek')insp()},60)}
@@ -537,10 +579,10 @@ function renderPreview(){
  if(!playing&&!exporting){
   const duration=projDur();
   // The end of the timeline is exclusive. Keep the final frame visible there.
-  if(duration>0&&t>=duration)t=Math.max(0,Math.ceil(duration*pfps-1e-6)-1)/pfps;
+  if(duration>0&&t>=duration)t=window.miroTimeline.lastFrame?.(duration,pfps)??Math.max(0,Math.ceil(duration*pfps-1e-6)-1)/pfps;
  }
  try{
-  sync();
+  if(!playing)sync();
   if(!pcShow()){
    const started=performance.now();
    render();
@@ -549,6 +591,7 @@ function renderPreview(){
  }finally{t=playhead}
  updPH();
 }
+let previewFrame=-1;
 function loop(){
  if(!offx){
   if(playing){
@@ -563,7 +606,10 @@ function loop(){
      endExport();
     }else pause();
    }
-   dirty=true;
+   const frame=window.miroTimeline.frame?.(t,pfps)??Math.floor(t*pfps+1e-6);
+   if(exporting||frame!==previewFrame||!playing)dirty=true;
+   previewFrame=playing?frame:-1;
+   if(playing)sync();
   }
   if(dirty){dirty=false;renderPreview()}
   else if(!playing)pcIdle();
@@ -810,9 +856,24 @@ function clipHtml(c){const m=med(c.mid),D=cdur(c),sl=msel.has('c:'+c.id),prim=se
  return`<div class="cl k-${onATr(c)?'audio':m?m.kind:'x'}${sl?' sel':''}${trLocked(c)?' locked':''}${miss?' miss':''}${c.mute&&m&&m.kind!=='image'?' muted':''}" data-c="${c.id}" title="${label}" style="left:${c.start*pps}px;width:${Math.max(4,D*pps)}px"><canvas class="th"></canvas><canvas class="wv"></canvas><span class="cn">${label}<u>${fmtTC(D)}</u></span>${badge?`<i class="bd">${esc(badge)}</i>`:''}${kd}</div>`}
 function kdB(o,s){const q=keysAtT(o,s)[0]||{},e=q.e||'smooth',isC=!!o.mid,st=isC?o.start:lSt(o);return`<b class="kd${e==='hold'?' kh':e==='lin'?' kl':''}${Math.abs(st+s-t)<KEPS?' on':''}" style="left:${Math.max(5,s*pps)}px" data-kt="${s}" title="Ключ ${fmtS(s)} · ${esc(EASEN[e]||'')} — тяни, чтобы сдвинуть; правый клик — кривая"></b>`}
 function lkdHtml(L){if(!L.kf)return'';const ts=new Set();for(const k in L.kf)for(const q of L.kf[k])ts.add(+q.t.toFixed(4));let h='';for(const s of ts)h+=kdB(L,s);return h}
-function tl(){syncSel();normRows(!(drag&&drag.k==='l'&&drag.mv));const PD=projDur(),w=Math.max((PD+8)*pps,tlEl.clientWidth-HD),F=pfps,ST=[1/F,2/F,5/F,10/F,.5,1,2,5,10,30,60],st=ST.find(x=>x*pps>=42)||60,dg=drag&&drag.k==='c'&&drag.mv&&drag.m==='m'?drag.tgt:null,ldg=drag&&drag.k==='l'&&drag.mv&&drag.m==='m'&&!drag.grp?drag.tr:null;
- let h=`<div class="row rul"><div class="hd"></div><div class="lane" style="width:${w}px"><div id="pcb">${PC.barH}</div>`;const N=Math.ceil((PD+9)/st);for(let i=0;i<=N;i++){const s2=i*st,mj=Math.abs(s2-Math.round(s2))<1e-6;h+=`<i class="${mj?'mj':''}" style="left:${s2*pps}px"><b>${rulLabel(s2)}</b></i>`}
- if(pps/F>=7&&st>1/F){const n=Math.ceil((PD+9)*F);for(let k=0;k<=n;k++){if(Math.abs(k/F/st-Math.round(k/F/st))<1e-6)continue;h+=`<i class="fr" style="left:${k/F*pps}px"></i>`}}
+let rulerPaint=0,rulerRange=null;
+function updateRuler(){
+ const target=tlin.querySelector('.ruler-ticks');
+ if(!target)return;
+ const width=Math.max(0,tlEl.clientWidth-HD),left=tlEl.scrollLeft,right=left+width;
+ if(rulerRange&&rulerRange[0]<=left&&rulerRange[1]>=right)return;
+ const padding=Math.max(128,width/2),from=Math.max(0,left-padding),to=right+padding;
+ const {ticks,frames}=window.miroTimeline.ruler(projDur(),pps,pfps,from,to);
+ target.innerHTML=ticks.map(([time,major])=>`<i class="${major?'mj':''}" style="left:${time*pps}px"><b>${rulLabel(time)}</b></i>`).join('')+
+  frames.map(time=>`<i class="fr" style="left:${time*pps}px"></i>`).join('');
+ rulerRange=[from,to];
+}
+tlEl.addEventListener('scroll',()=>{
+ if(rulerPaint)return;
+ rulerPaint=requestAnimationFrame(()=>{rulerPaint=0;updateRuler()});
+},{passive:true});
+function tl(){syncSel();normRows(!(drag&&drag.k==='l'&&drag.mv));window.miroTimeline.invalidate();const PD=projDur(),w=Math.max((PD+8)*pps,tlEl.clientWidth-HD),dg=drag&&drag.k==='c'&&drag.mv&&drag.m==='m'?drag.tgt:null,ldg=drag&&drag.k==='l'&&drag.mv&&drag.m==='m'&&!drag.grp?drag.tr:null;
+ let h=`<div class="row rul"><div class="hd"></div><div class="lane" style="width:${w}px"><div id="pcb">${PC.barH}</div><div class="ruler-ticks" aria-hidden="true"></div>`;
  markers.forEach((m,i)=>h+=`<em class="mkr" data-m="${i}" title="Флажок: тяни — переместить, двойной клик — удалить, правый клик — меню" style="left:${m*pps}px"></em>`);h+='</div></div>';
  const rows=[...new Set(layers.map(L=>L.row))].sort((a,b)=>b-a);
  if(layers.length)h+=`<div class="row nrow lnew${ldg==='new'?' tgt':''}" data-lr="new" title="Перетащи сюда эффект — он станет новым верхним рядом"><div class="hd"></div><div class="lane" style="width:${w}px"></div></div>`;
@@ -826,6 +887,7 @@ function tl(){syncSel();normRows(!(drag&&drag.k==='l'&&drag.mv));const PD=projDu
  h+=`<div class="row nrow${dg==='newa'?' tgt':''}" data-tr="newa"><div class="hd"></div><div class="lane" style="width:${w}px"></div></div>`;
  markers.forEach(m=>h+=`<div class="mline" style="left:${HD+m*pps}px"></div>`);if(drag&&drag.mv&&snapHit!=null)h+=`<div id="snapl" style="left:${HD+snapHit*pps}px"></div>`;if(drag&&drag.k==='l'&&drag.mv&&drag.L){const L=drag.L,a=lSt(L),e2=a+(L.full?PD:L.dur),nf=Math.round((e2-a)*pfps),x=drag.m==='r'?e2:a;h+=`<div id="dtip" style="left:${HD+x*pps}px"><b>${drag.m==='r'?'конец ':drag.m==='l'?'начало ':''}${fmtTC(x)}</b><i>${kadr(nf)} · ${fmtTC(e2-a)}</i></div>`}
  h+=`<div id="ph"${drag&&drag.k==='seek'?' class="on"':''}><i class="phg" title="Тяни — перемотка"></i><b class="phh" title="Тяни — покадровая перемотка"></b><span class="phl"></span></div>`;tlin.style.width=(w+HD)+'px';tlin.innerHTML=h;
+ rulerRange=null;updateRuler();
  for(const el of tlin.querySelectorAll('.cl')){const c=clipById(el.dataset.c);if(c)drawClipCanvases(el,c)}updPH();pcBarSoon()}
 // Готовые картинки клипов (кадры + волна) кешируются: при перетаскивании таймлайн их не пересчитывает, а просто копирует
 const CCV=new Map();
@@ -1644,7 +1706,7 @@ if(IS_APP){dl={save:async({filename,data})=>{
 else if(window.claude&&window.claude.use)window.claude.use('downloads').then(x=>{dl=x}).catch(()=>{});
 
 // для автопроверок: перейти к времени и отрисовать кадр
-window.shakerTest={scenes:async(sv)=>{const o={};for(const m of media)if(m.kind==='video'){m.scn={};o[m.name]=await detectScenes(m,sv==null?sceneSens:sv,null)}return o},seek:x=>{pause();seek(x)},frame:()=>{render();return cv.toDataURL('image/png')},t:()=>t,blob:()=>lastBlob,fx:(type,start,over,d)=>{const L=mkL(type,start,over,d);layers.push(L);dirty=true;return L.id},clear:()=>{layers=[];dirty=true},clips:()=>clips.map(c=>({start:c.start,dur:cdur(c)})),clipSet:o=>{Object.assign(clips[0],o);dirty=true},sx:(start,dur)=>{const L=mkL('sxs',start,{chain:JSON.parse(JSON.stringify(SX_BUILTIN[0])),blur:.6},dur);L.dur=dur;layers.push(L);dirty=true},codec:(w,h,f,b)=>pickVCodec(w,h,f,b),layers:()=>layers.map(L=>[L.type,L.row,+L.start.toFixed(2)]),zoom:v=>setZoom(v)};
+window.shakerTest={scenes:async(sv)=>{const o={};for(const m of media)if(m.kind==='video'){m.scn={};o[m.name]=await detectScenes(m,sv==null?sceneSens:sv,null)}return o},seek:x=>{pause();seek(x)},frame:()=>{render();return cv.toDataURL('image/png')},t:()=>t,blob:()=>lastBlob,fx:(type,start,over,d)=>{const L=mkL(type,start,over,d);layers.push(L);dirty=true;return L.id},clear:()=>{layers=[];dirty=true},clips:()=>clips.map(c=>({start:c.start,dur:cdur(c)})),clipSet:o=>{Object.assign(clips[0],o);window.miroTimeline.invalidate();dirty=true},sx:(start,dur)=>{const L=mkL('sxs',start,{chain:JSON.parse(JSON.stringify(SX_BUILTIN[0])),blur:.6},dur);L.dur=dur;layers.push(L);dirty=true},codec:(w,h,f,b)=>pickVCodec(w,h,f,b),layers:()=>layers.map(L=>[L.type,L.row,+L.start.toFixed(2)]),zoom:v=>setZoom(v)};
 
 // ===== Горячие клавиши (переназначаются в окне «Клавиши») =====
 // Сочетание записывается как Ctrl+Alt+Shift+Код, например Ctrl+KeyB или Shift+ArrowLeft.

@@ -9,11 +9,12 @@ const rnd=(i,s)=>{const x=Math.sin(i*127.1+s*311.7)*43758.5453;return x-Math.flo
 const nz=(x,s)=>Math.sin(x+s*12.9)*.5+Math.sin(x*2.13+s*7.7)*.3+Math.sin(x*4.37+s*3.1)*.2;
 const mkb=()=>{const c=document.createElement('canvas');c.width=W;c.height=H;return{c,x:c.getContext('2d')}};
 const reset=c=>{c.setTransform(1,0,0,1,0,0);c.globalAlpha=1;c.filter='none';c.globalCompositeOperation='source-over';c.shadowBlur=0};
-const copy=(s,d)=>{reset(d.x);d.x.drawImage(s.c,0,0)};
+let shaderCapture=null;
+const copy=(s,d)=>{if(shaderCapture)return;reset(d.x);d.x.drawImage(s.c,0,0)};
 const gr=[0,1,2].map(()=>{const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d'),im=g.createImageData(256,256);for(let i=0;i<im.data.length;i+=4){const v=Math.random()*255;im.data[i]=im.data[i+1]=im.data[i+2]=v;im.data[i+3]=255}g.putImageData(im,0,0);return c});
 const sc=()=>Math.min(W,H)/720;
 const cover=(mx,my,r)=>{r=Math.abs(r);const a=Math.max(W/H,H/W);return(Math.cos(r)+a*Math.sin(r))*(1+2*Math.max(mx/W,my/H))};
-function xform2d(s,d,n,fn,cov){const c=d.x;reset(c);c.fillStyle='#000';c.fillRect(0,0,W,H);for(let i=0;i<n;i++){const T=fn(n>1?i/(n-1):0);c.globalAlpha=1/(i+1);c.filter=T.f||'none';c.setTransform(1,0,0,1,W/2+(T.x||0),H/2+(T.y||0));if(T.r)c.rotate(T.r);const z=(T.s||1)*(cov||1);c.scale(z,z);c.drawImage(s.c,-W/2,-H/2)}reset(c)}
+function xform2d(s,d,n,fn,cov){if(window.miroRaster?.transform?.(s,d,n,fn,cov))return;const c=d.x;reset(c);c.fillStyle='#000';c.fillRect(0,0,W,H);for(let i=0;i<n;i++){const T=fn(n>1?i/(n-1):0);c.globalAlpha=1/(i+1);c.filter=T.f||'none';c.setTransform(1,0,0,1,W/2+(T.x||0),H/2+(T.y||0));if(T.r)c.rotate(T.r);const z=(T.s||1)*(cov||1);c.scale(z,z);c.drawImage(s.c,-W/2,-H/2)}reset(c)}
 // Трансформ + моушн-блюр на видеокарте: траектория делится на N отрезков, каждый пиксель берёт свою точку внутри отрезка,
 // сумма во float. Число шагов растёт с длиной смаза в пикселях — смаз гладкий, без «гребёнки» и полос.
 let FXF=null;
@@ -271,9 +272,24 @@ function atlasTex(n){const e=ATL[n];if(e&&e.tex)return e.tex;const im=atlasImg(n
  g.texImage2D(g.TEXTURE_2D,0,g.RGB,g.RGB,g.UNSIGNED_BYTE,im);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,true);g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL,g.BROWSER_DEFAULT_WEBGL);g.activeTexture(g.TEXTURE0);
  ATL[n].tex=t;return t}
 const atlasReady=n=>!!atlasImg(n);
-function glFx(s,d,U){if(!glInit()||GL.g.isContextLost()){copy(s,d);return}const g=GL.g,c=GL.c;if(c.width!==W||c.height!==H){c.width=W;c.height=H}g.viewport(0,0,W,H);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,GL.tex);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,s.c);
+function glFx(s,d,U){
+ if(shaderCapture){shaderCapture.push(U);return}
+ if(window.miroGpu?.draw(s,d,[U]))return;
+ if(!glInit()||GL.g.isContextLost()){copy(s,d);return}const g=GL.g,c=GL.c;if(c.width!==W||c.height!==H){c.width=W;c.height=H}g.viewport(0,0,W,H);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,GL.tex);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,s.c);
  if(U.atlas){const at=atlasTex(U.atlas),sh=U.shade?atlasTex(U.shade):null;g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,at||GL.tex);g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,sh||at||GL.tex);g.activeTexture(g.TEXTURE0)}
  const all=Object.assign({mode:0,k:1,time:0,prog:0,amp:0,wl:.1,spd:1,decay:2,ca:0,light:0,ang:0,width:.1,rad:1,C:[.5,.5],n:0,lens:0,stc:0,jit:0,LA:[0,0,1,1],LB:[1,0,0,0],LC:[0,0,0,0]},U);for(const n in all){const l=GL.u[n];if(!l)continue;const v=all[n];if(n==='S'||n==='LA'||n==='LB'||n==='LC')g.uniform4fv(l,v);else if(Array.isArray(v))g.uniform2f(l,v[0],v[1]);else g.uniform1f(l,v)}g.uniform2f(GL.u.R,W,H);g.drawArrays(g.TRIANGLE_STRIP,0,4);reset(d.x);d.x.drawImage(c,0,0)}
+
+// These versions only submit a shader or copy the input. Others may draw intermediate Canvas layers.
+const batchableEffects=new Set([
+ 'ripple','shock','waves','liquid','bubble','sshake','tglitch','twavy','tripple','wideang',
+ 'lrays','erays','srays','arays','sunb','prays','liqlens','tliqcut','tliqswirl','sqsh','astral',
+ 'astrald','astralf','astralr','astrals','astralt','astralg','cwavy','cbchroma','cripple','cwide',
+ 'vqsh','vqsh3','vqsh4','astral2','sxs','sshk',
+]);
+function captureEffectShaders(run){
+ shaderCapture=[];
+ try{run();return shaderCapture}finally{shaderCapture=null}
+}
 const CXY=[P('cx','Центр X, %',0,100,50),P('cy','Центр Y, %',0,100,50)];
 Object.assign(FX,{
  ripple:{n:'Рябь',c:'dist',e:'fade',d:1.5,p:[P('amp','Сила',0,100,22),P('wl','Длина волны',2,50,9,.5),P('spd','Скорость',0,6,1.5,.1),P('decay','Затухание к краям',0,10,2.5,.1),...CXY,P('ca','Цветная кайма',0,100,35),P('light','Блик',0,100,40)]},
