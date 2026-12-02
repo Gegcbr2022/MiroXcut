@@ -107,14 +107,68 @@ function easeQ(k,q){const e=k.e||'smooth';if(CCM[e])return easeQ({e:CCM[e]},q);i
  if(e==='bez')return bezEase(Array.isArray(k.b)?k.b:EBZ.ae,q);if(EBZ[e])return bezEase(EBZ[e],q);
  const m=/^(\w+)-(in|out|io)$/.exec(e),f=m&&EIN[m[1]];if(!f)return q*q*(3-2*q);
  return m[2]==='in'?f(q):m[2]==='out'?1-f(1-q):q<.5?f(2*q)/2:1-f(2-2*q)/2}
-const cleanEase=(k,o)=>{if(o&&typeof o.e==='string'&&EASEN[o.e]&&o.e!=='smooth')k.e=o.e;if(o&&Array.isArray(o.b)&&o.b.length===4&&o.b.every(x=>isFinite(+x)))k.b=o.b.map((x,i)=>i%2?clamp(+x,-2,3):clamp(+x,0,1));return k};
+function cleanEase(k,o){
+ if(o&&typeof o.e==='string'&&EASEN[o.e]&&o.e!=='smooth')k.e=o.e;
+ if(o&&Array.isArray(o.b)&&o.b.length===4&&o.b.every(x=>isFinite(+x)))k.b=o.b.map((x,i)=>i%2?clamp(+x,-2,3):clamp(+x,0,1));
+ if(Array.isArray(o?.phase)&&o.phase.length===3&&o.phase.every(Number.isFinite)&&o.phase[0]>=0&&o.phase[0]<o.phase[1]&&o.phase[1]<=1)k.phase=o.phase.slice();
+ // Values sampled from overshooting curves can fall outside the inspector's editable range.
+ if(o?.sampled===true&&Number.isFinite(o.v)){k.sampled=true;k.v=o.v}
+ return k
+}
 function keysAtT(o,tt){const r=[];for(const k in o.kf||{})for(const q of o.kf[k])if(Math.abs(q.t-tt)<KEPS)r.push(q);return r}
 function keyTimes(o){const ts=[];for(const k in o.kf||{})for(const q of o.kf[k])if(!ts.some(x=>Math.abs(x-q.t)<KEPS))ts.push(q.t);return ts.sort((a,b)=>a-b)}
 function ezTarget(o,u){const ts=keyTimes(o);if(ts.length<1)return null;const on=ts.find(x=>Math.abs(x-u)<KEPS);if(on!=null)return on;const pr=ts.filter(x=>x<u);return pr.length&&pr.length<ts.length?pr[pr.length-1]:null}
-function setEase(o,tt,e,b){for(const q of keysAtT(o,tt)){if(e==='smooth')delete q.e;else q.e=e;if(e==='bez')q.b=(b||q.b||EBZ.ae).slice();else delete q.b}}
-const kCopy=(q,t)=>{const o={t,v:q.v};if(q.e)o.e=q.e;if(q.b)o.b=q.b.slice();return o};
-function kfAt(k,u,d){if(!k||!k.length)return d;if(u<=k[0].t)return k[0].v;const L=k[k.length-1];if(u>=L.t)return L.v;for(let i=0;i<k.length-1;i++)if(u<k[i+1].t){const a=k[i],b=k[i+1],q=(u-a.t)/((b.t-a.t)||1),e=easeQ(a,q);return a.v+(b.v-a.v)*e}return L.v}
-function kfSet(k,u,v){const i=k.findIndex(x=>Math.abs(x.t-u)<KEPS);if(i>=0)k[i].v=v;else{k.push({t:u,v});k.sort((a,b)=>a.t-b.t)}}
+function setEase(o,tt,e,b){for(const q of keysAtT(o,tt)){delete q.phase;if(e==='smooth')delete q.e;else q.e=e;if(e==='bez')q.b=(b||q.b||EBZ.ae).slice();else delete q.b}}
+function kCopy(q,t){
+ const copy={...q,t};
+ if(q.b)copy.b=q.b.slice();
+ if(q.phase)copy.phase=q.phase.slice();
+ return copy
+}
+const phaseEase=(k,u)=>u<=0?0:u>=1?1:easeQ(k,u);
+function segmentValue(a,b,q){
+ if(q<=0)return a.v;
+ if(q>=1)return b.v;
+ if(a.e==='hold')return a.v;
+ if(!a.phase)return a.v+(b.v-a.v)*easeQ(a,q);
+ // Keep the original easing over a cut segment, with its new keys as editable endpoints.
+ const [from,to,strength]=a.phase,e0=phaseEase(a,from),e1=phaseEase(a,to);
+ const curve=phaseEase(a,from+(to-from)*q)-(e0+(e1-e0)*q);
+ return a.v+(b.v-a.v)*q+strength*curve
+}
+function kfAt(keys,u,fallback){
+ if(!keys?.length)return fallback;
+ if(u<=keys[0].t)return keys[0].v;
+ const last=keys.at(-1);
+ if(u>=last.t)return last.v;
+ for(let i=1;i<keys.length;i++){
+  const a=keys[i-1],b=keys[i];
+  if(u<b.t)return segmentValue(a,b,(u-a.t)/(b.t-a.t))
+ }
+ return last.v
+}
+function kfSet(k,u,v){const i=k.findIndex(x=>Math.abs(x.t-u)<KEPS);if(i>=0){k[i].v=v;delete k[i].sampled}else{k.push({t:u,v});k.sort((a,b)=>a.t-b.t)}}
+function splitKeyframes(keys,cut){
+ if(!keys.length)return [[],[]];
+ const index=keys.findIndex(key=>key.t>=cut);
+ const left=keys.slice(0,index<0?keys.length:index).map(key=>kCopy(key,key.t));
+ const right=index<0?[]:keys.slice(index).map(key=>kCopy(key,Math.max(0,key.t-cut)));
+ if(index===0)return [[{t:cut,v:keys[0].v,sampled:true}],right];
+ if(index<0)return [left,[{t:0,v:keys.at(-1).v,sampled:true}]];
+ if(right[0].t===0){left.push(kCopy(right[0],cut));return [left,right]}
+ const a=left.at(-1),b=keys[index],q=(cut-a.t)/(b.t-a.t);
+ const boundary=segmentValue(a,b,q);
+ const [from,to,strength]=a.phase||[0,1,b.v-a.v];
+ const mid=from+(to-from)*q;
+ const start=kCopy(a,0);
+ start.v=boundary;
+ start.sampled=true;
+ start.phase=[mid,to,strength];
+ a.phase=[from,mid,strength];
+ left.push({t:cut,v:boundary,sampled:true});
+ right.unshift(start);
+ return [left,right]
+}
 // Ключи эффектов (ромбы): L.kf[параметр]=[{t,v}], t — от начала слоя. 'mix' — интенсивность.
 const lU=L=>t-(L.full?0:L.start);
 function lkv(L,k,u){const d=k==='mix'?L.mix:L.p[k];return L.kf&&L.kf[k]&&L.kf[k].length?(k==='mix'?clamp(kfAt(L.kf[k],u==null?lU(L):u,d),0,200):kfAt(L.kf[k],u==null?lU(L):u,d)):d}
@@ -145,7 +199,7 @@ function clipUnder(at){const cs=clips.filter(c=>at>=c.start&&at<cend(c));const s
 function splitClip(c,at){const u=at-c.start,D=cdur(c);if(u<.03||u>D-.03){toast('Поставь плейхед внутрь клипа');return null}const m=med(c.mid);if(c.curve){c.speed*=cvAvg(c.curve);c.curve=null;c.cvn='';toast('Кривая скорости заменена обычной скоростью')}
  const s=srcAt(c,u),n=clone(c);n.id=uid();n.start=at;
  if(c.freeze){n.fd=c.fd-u;c.fd=u}else if(m.kind==='image'){n.out=c.out-u;c.out=u}else{n.in=s;c.out=s}
- for(const p of Object.keys(c.kf)){c.kf[p]=c.kf[p].filter(k=>k.t<=u+KEPS);n.kf[p]=n.kf[p].filter(k=>k.t>=u-KEPS).map(k=>kCopy(k,Math.max(0,k.t-u)))}
+ for(const p of Object.keys(c.kf)){[c.kf[p],n.kf[p]]=splitKeyframes(c.kf[p],u)}
  c.aout={t:'none',d:.5};n.ain={t:'none',d:.5};clips.splice(clips.indexOf(c)+1,0,n);compact();return n}
 
 // ===== Медиатека: импорт, превью, анализ звука =====
@@ -467,7 +521,7 @@ function applyProject(o){pname=typeof o.name==='string'?o.name.slice(0,60):pname
  markers=(Array.isArray(o.markers)?o.markers:[]).map(Number).filter(x=>isFinite(x)&&x>=0).sort((a,b)=>a-b);compact()}
 const num=(v,d)=>isFinite(+v)?+v:d;
 function parseTracks(a,top){const T=(Array.isArray(a)?a:[]).filter(x=>x&&(x.type==='video'||x.type==='audio')).map(x=>({id:String(x.id),type:x.type,main:!!x.main,mute:!!x.mute,hide:!!x.hide,lock:!!x.lock}));if(top&&!T.some(x=>x.main))T.unshift({id:'main',type:'video',main:true,mute:false,hide:false});return T}
-function parseClips(a){return(Array.isArray(a)?a:[]).filter(c=>c&&med(c.mid)&&trOf(c.tr)).map(c=>{const m=med(c.mid),n=mkClip(m,String(c.tr),num(c.start,0),false);n.id=String(c.id||uid());n.in=Math.max(0,num(c.in,0));n.out=Math.max(n.in+.05,num(c.out,n.out));n.speed=clamp(num(c.speed,1),.1,10);n.curve=Array.isArray(c.curve)&&c.curve.length>=2?c.curve.map(p=>[clamp(num(p[0],0),0,1),clamp(num(p[1],1),.1,10)]):null;n.cvn=String(c.cvn||'').slice(0,20);n.vol=clamp(num(c.vol,100),0,200);n.fin=clamp(num(c.fin,0),0,10);n.fout=clamp(num(c.fout,0),0,10);n.mute=!!c.mute;n.pitch=c.pitch!==false;n.fit=c.fit==='contain'?'contain':'cover';n.blend=BLENDS.some(b=>b[0]===c.blend)?c.blend:'source-over';for(const[p,,mn,mx]of PROPS){n.tf[p]=clamp(num(c.tf&&c.tf[p],n.tf[p]),mn,mx);n.kf[p]=(c.kf&&Array.isArray(c.kf[p])?c.kf[p]:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,0),mn,mx)},k)).sort((a,b)=>a.t-b.t)}n.kf.vol=(c.kf&&Array.isArray(c.kf.vol)?c.kf.vol:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,100),0,200)},k)).sort((a,b)=>a.t-b.t);const an=a=>({t:ANIMS.some(x=>x[0]===(a&&a.t))?a.t:'none',d:clamp(num(a&&a.d,.5),.1,5)});n.ain=an(c.ain);n.aout=an(c.aout);n.freeze=!!c.freeze;n.fd=clamp(num(c.fd,2),.1,60);return n})}
+function parseClips(a){return(Array.isArray(a)?a:[]).filter(c=>c&&med(c.mid)&&trOf(c.tr)).map(c=>{const m=med(c.mid),n=mkClip(m,String(c.tr),num(c.start,0),false);n.id=String(c.id||uid());n.in=Math.max(0,num(c.in,0));const end=num(c.out,n.out);n.out=end>n.in?end:n.in+.05;n.speed=clamp(num(c.speed,1),.1,10);n.curve=Array.isArray(c.curve)&&c.curve.length>=2?c.curve.map(p=>[clamp(num(p[0],0),0,1),clamp(num(p[1],1),.1,10)]):null;n.cvn=String(c.cvn||'').slice(0,20);n.vol=clamp(num(c.vol,100),0,200);n.fin=clamp(num(c.fin,0),0,10);n.fout=clamp(num(c.fout,0),0,10);n.mute=!!c.mute;n.pitch=c.pitch!==false;n.fit=c.fit==='contain'?'contain':'cover';n.blend=BLENDS.some(b=>b[0]===c.blend)?c.blend:'source-over';for(const[p,,mn,mx]of PROPS){n.tf[p]=clamp(num(c.tf&&c.tf[p],n.tf[p]),mn,mx);n.kf[p]=(c.kf&&Array.isArray(c.kf[p])?c.kf[p]:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,0),mn,mx)},k)).sort((a,b)=>a.t-b.t)}n.kf.vol=(c.kf&&Array.isArray(c.kf.vol)?c.kf.vol:[]).map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,100),0,200)},k)).sort((a,b)=>a.t-b.t);const an=a=>({t:ANIMS.some(x=>x[0]===(a&&a.t))?a.t:'none',d:clamp(num(a&&a.d,.5),.1,5)});n.ain=an(c.ain);n.aout=an(c.aout);n.freeze=!!c.freeze;const freezeDuration=num(c.fd,2);n.fd=freezeDuration>0?Math.min(freezeDuration,60):.1;return n})}
 function parseLayers(a){return(Array.isArray(a)?a:[]).filter(L=>L&&FX[L.type]).map(L=>{const fx=FX[L.type],n=mkL(L.type,0);if(L.type==='sxs'){const ch=cleanChain(L.p&&L.p.chain);if(!ch)return null;n.p.chain=ch;n.p.name=String((L.p&&L.p.name)||ch.name).slice(0,40)}n.id=String(L.id||uid());n.start=Math.max(0,num(L.start,0));n.dur=Math.max(.04,num(L.dur,n.dur));n.full=!!L.full;n.e=ENV.some(x=>x[0]===L.e)?L.e:fx.e;n.mix=clamp(num(L.mix,100),0,200);n.on=L.on!==false;n.seed=num(L.seed,n.seed);if(Number.isFinite(L.row))n.row=L.row;for(const q of fx.p){const v=L.p&&L.p[q.k];if(v==null)continue;if(q.t==='text')n.p[q.k]=String(v).slice(0,60);else if(q.t==='color')n.p[q.k]=/^#[0-9a-f]{6}$/i.test(v)?v:q.v;else if(q.o)n.p[q.k]=q.o.some(x=>x[0]===v)?v:q.v;else n.p[q.k]=clamp(num(v,q.v),q.min,q.max)}if(L.kf&&typeof L.kf==='object'){n.kf={};for(const q of fx.p.filter(kNum).concat([{k:'mix',min:0,max:200}])){const a=L.kf[q.k];if(Array.isArray(a)&&a.length)n.kf[q.k]=a.map(k=>cleanEase({t:Math.max(0,num(k.t,0)),v:clamp(num(k.v,q.v||0),q.min,q.max)},k)).sort((a,b)=>a.t-b.t)}}return n}).filter(Boolean)}
 function demoProject(){tracks=[{id:'main',type:'video',main:true,mute:false,hide:false}];clips=[mkClip(DEMO,'main',0,true)];markers=[1,2,3,4,5,6,7];userMarked=false;layers=demoLayers();demoJson=demoLayerState(layers)}
 
@@ -617,17 +671,26 @@ function pcClick(a){if(a==='all')pcRun(0,projDur(),'Весь проект');else
 
 // ===== Левая панель: медиа, эффекты, переходы, текст, фильтры =====
 // Вкладки «Переходы», «Текст», «Фильтры» убраны (5.5.9). Сами эффекты остались — старые проекты открываются как раньше.
-const TABS=[['media','Медиа'],['fx','Эффекты'],['pre','Пресеты'],['pc','Предобработка']];
+const TABS=[['media','Медиа'],['fx','Эффекты'],['pre','Пресеты'],['pc','Кэш превью','Предобработка кадров']];
 const CATS={pc:[['all','Главное']],media:[['all','Файлы'],['beat','Флажки']],fx:[['all','Все']],pre:[['mine','Мои'],['resolve','Шейки'],['all','Все']],trans:[['all','Все']],text:[['all','Все']],filt:[['all','Все']]};
 let userPresets=[];try{userPresets=(JSON.parse(localStorage.getItem('shaker:presets')||'[]')||[]).map(cleanChain).filter(Boolean)}catch(e){}
 const saveUserPresets=()=>{try{localStorage.setItem('shaker:presets',JSON.stringify(userPresets))}catch(e){toast('Не хватает места для пресета')}};
 TRANS.push({n:'Удар-шейк',list:[['sxs',{chain:SX_BUILTIN[0],name:SX_BUILTIN[0].name}]]});
 function presetItems(){return[...SX_BUILTIN,...userPresets].map((ch,i)=>({n:ch.name,c:'my',user:i>=SX_BUILTIN.length?i-SX_BUILTIN.length:-1,list:[['sxs',{chain:ch,name:ch.name}]]}))}
 const items=()=>tab==='fx'?FXI.concat(presetItems().slice(0,1)):tab==='pre'?(cat==='mine'?fxpItems():cat==='resolve'?presetItems():fxpItems().concat(presetItems())):tab==='trans'?TRANS:tab==='text'?TEXTI:tab==='filt'?FILT:[];
-function renderTabs(){$('#tabs').innerHTML=TABS.map(([k,n])=>`<button data-tab="${k}" class="${k===tab?'on':''}">${ic(k,20)}${n}</button>`).join('');$('#cats').innerHTML=CATS[tab].map(([k,n])=>`<button data-cat="${k}" class="${k===cat?'on':''}">${n}</button>`).join('');renderGrid()}
-$('#tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;cat=(CATS[tab]&&CATS[tab][0]?CATS[tab][0][0]:'all');renderTabs()};
+function renderTabs(){
+ const categories=CATS[tab];
+ const focus=document.activeElement;
+ $('#tabs').innerHTML=TABS.map(([k,n,hint])=>`<button data-tab="${k}" class="${k===tab?'on':''}" aria-pressed="${k===tab}"${hint?` title="${hint}"`:''}>${ic(k,16)}<span>${n}</span></button>`).join('');
+ $('#cats').hidden=categories.length<2;
+ $('#cats').innerHTML=categories.map(([k,n])=>`<button data-cat="${k}" class="${k===cat?'on':''}" aria-pressed="${k===cat}">${n}</button>`).join('');
+ if(focus?.dataset.tab)$('#tabs .on')?.focus({preventScroll:true});
+ if(focus?.dataset.cat&&!$('#cats').hidden)$('#cats .on')?.focus({preventScroll:true});
+ renderGrid();
+}
+$('#tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b||b.dataset.tab===tab)return;tab=b.dataset.tab;cat=CATS[tab][0][0];renderTabs()};
 $('#cats').onclick=e=>{const b=e.target.closest('[data-cat]');if(!b)return;cat=b.dataset.cat;renderTabs()};
-function renderGrid(){hovL=[];hovI=null;dirty=true;if(tab==='media'){renderMedia();return}if(tab==='pc'){grid.innerHTML=pcHtml();pcStats();return}const head=tab==='pre'&&cat==='mine'?`<div class="blk"><h4>Мои пресеты</h4><p class="mu">Выдели один или несколько эффектов на таймлайне и нажми кнопку — они сохранятся вместе с настройками, ромбами и кривыми. Потом ставятся одним кликом на плейхед.</p><button class="acc" id="saveFx">Сохранить выделенные эффекты</button>${fxPresets.length?'':'<p class="mu" style="margin:8px 0 0">Пока пусто.</p>'}</div>`:tab==='pre'&&cat==='resolve'?`<div class="blk"><h4>Шейки и импорт пресетов</h4><p class="mu">Можно импортировать файл пресета шейка (.setting) — он перенесётся по настоящим значениям и кривым. Эффект растягивается на клип под плейхедом, как Adjustment Clip.</p><button class="acc" id="impSet">Импорт .setting</button></div>`:'';grid.innerHTML=head+items().map((it,i)=>`<div class="card" role="button" tabindex="0" data-i="${i}" title="${tab==='trans'?'Нажми — встанет на ближайшую склейку':it.c==='my'?'Нажми — встанет на клип под плейхедом':'Нажми, чтобы добавить на плейхед'}"><div class="th">${cardArt(it)}<b>+</b>${it.user>=0?`<button class="pdel" data-delp="${it.user}" title="Удалить пресет" aria-label="Удалить пресет">×</button>`:''}${it.fxp!=null?`<button class="pdel" data-delf="${it.fxp}" title="Удалить пресет" aria-label="Удалить пресет">×</button>`:''}</div><span>${esc(it.n)}</span></div>`).join('');scheduleCards(true)}
+function renderGrid(){hovL=[];hovI=null;$('#pvh').textContent='';dirty=true;if(tab==='media'){renderMedia();return}if(tab==='pc'){grid.innerHTML=pcHtml();pcStats();return}const head=tab==='pre'&&cat==='mine'?`<div class="blk"><h4>Мои пресеты</h4><p class="mu">Выдели один или несколько эффектов на таймлайне и нажми кнопку — они сохранятся вместе с настройками, ромбами и кривыми. Потом ставятся одним кликом на плейхед.</p><button class="acc" id="saveFx">Сохранить выделенные эффекты</button>${fxPresets.length?'':'<p class="mu" style="margin:8px 0 0">Пока пусто.</p>'}</div>`:tab==='pre'&&cat==='resolve'?`<div class="blk"><h4>Шейки и импорт пресетов</h4><p class="mu">Можно импортировать файл пресета шейка (.setting) — он перенесётся по настоящим значениям и кривым. Эффект растягивается на клип под плейхедом, как Adjustment Clip.</p><button class="acc" id="impSet">Импорт .setting</button></div>`:'';grid.innerHTML=head+items().map((it,i)=>`<div class="card" role="button" tabindex="0" data-i="${i}" title="${tab==='trans'?'Нажми — встанет на ближайшую склейку':it.c==='my'?'Нажми — встанет на клип под плейхедом':'Нажми, чтобы добавить на плейхед'}"><div class="th">${cardArt(it)}<b>+</b>${it.user>=0?`<button class="pdel" data-delp="${it.user}" title="Удалить пресет" aria-label="Удалить пресет">×</button>`:''}${it.fxp!=null?`<button class="pdel" data-delf="${it.fxp}" title="Удалить пресет" aria-label="Удалить пресет">×</button>`:''}</div><span>${esc(it.n)}</span></div>`).join('');scheduleCards(true)}
 function beatHtml(){const src=beatClips(),opts=TRANS.map((x,i)=>`<option value="t${i}">${esc(x.n)}</option>`).join('')+presetItems().map((x,i)=>`<option value="p${i}">Пресет: ${esc(x.n)} (от метки до метки)</option>`).join('')+FXI.map((x,i)=>`<option value="f${i}">${esc(x.n)}</option>`).join('');
  return`<div class="blk"><h4>Авто-биты</h4>${src.length?`<label class="f"><span>Источник звука</span><select id="bsrc">${src.map(c=>{const m=med(c.mid);return`<option value="${c.id}">${trOf(c.tr).type==='audio'?'Музыка':'Клип'}: ${esc(m.name)} · ${fmtTC(c.start)}</option>`}).join('')}</select></label>`:`<p class="mu">Добавь на таймлайн музыку или видео со звуком — метки встанут сами.</p>`}
  <label class="f"><span>Чувствительность<output id="sv">${sens}</output></span><input type="range" id="sens" min="0" max="100" value="${sens}"></label><div class="r2"><button class="acc" id="bfind">${ic('wand',16)}Найти биты</button><span class="mu" id="bcnt">Меток: ${markers.length}</span></div></div>
@@ -636,7 +699,7 @@ function beatHtml(){const src=beatClips(),opts=TRANS.map((x,i)=>`<option value="
  <div class="blk"><h4>Эффект на каждую метку</h4><label class="f"><span>Что ставить</span><select id="bfx">${opts}</select></label><label class="f"><span>Как часто</span><select id="bev"><option value="1">На каждый бит</option><option value="2">Через бит</option><option value="4">Каждый 4-й</option><option value="8">Каждый 8-й</option></select></label><button id="bapply">${ic('mark',16)}Поставить на метки</button></div>
  <div class="blk"><h4>Нарезка под бит</h4><p class="mu" style="margin-bottom:8px">Разрезает основную дорожку по каждой метке — удобно, чтобы потом менять скорость или удалять куски.</p><button id="bcut">${ic('split',16)}Разрезать по меткам</button></div>`}
 function renderMedia(){if(cat==='beat'){grid.innerHTML=beatHtml();return}
- grid.innerHTML=`<div class="blk" style="padding:0;background:none"><button class="imp" id="imp"><span style="font-size:22px;line-height:1">+</span>Импорт<small>видео, фото, музыка — или перетащи файлы в окно</small></button></div>`+[DEMO,...media].map(m=>`<div class="card mc${m.missing?' miss':''}" role="button" tabindex="0" draggable="${m.missing?'false':'true'}" data-m="${esc(m.id)}" title="${m.missing?'Файл не найден — импортируй его заново, он подхватится по имени':'Перетащи на таймлайн или нажми +'}"><div class="th"><canvas data-mt="${esc(m.id)}" width="208" height="117"></canvas>${m.missing?'':'<b>+</b>'}<em class="dur">${m.kind==='image'?'фото':fmtTC(m.dur)}</em></div><span>${m.missing?'Нет файла · ':''}${esc(m.name)}</span></div>`).join('')+beatHtml();drawMediaThumbs()}
+ grid.innerHTML=`<div class="blk"><button class="imp" id="imp"><span>${ic('open',16)}Импорт файлов</span><small>Или перетащи сюда видео, фото или звук</small></button></div>`+[DEMO,...media].map(m=>`<div class="card mc${m.missing?' miss':''}" role="button" tabindex="0" draggable="${m.missing?'false':'true'}" data-m="${esc(m.id)}" title="${m.missing?'Файл не найден — импортируй его заново, он подхватится по имени':'Перетащи на таймлайн или нажми +'}"><div class="th"><canvas data-mt="${esc(m.id)}" width="208" height="117"></canvas>${m.missing?'':'<b>+</b>'}<em class="dur">${m.kind==='image'?'фото':fmtTC(m.dur)}</em></div><span>${m.missing?'Нет файла · ':''}${esc(m.name)}</span></div>`).join('');drawMediaThumbs()}
 function drawMediaThumbs(){for(const cvs of grid.querySelectorAll('canvas[data-mt]')){const m=med(cvs.dataset.mt);if(!m)continue;const g=cvs.getContext('2d');g.fillStyle='#000';g.fillRect(0,0,208,117);
  if(m.thumbs&&m.thumbs.length){const b=m.thumbs[Math.min(1,m.thumbs.length-1)].c;fitDraw(g,b,b.width,b.height,208,117)}
  else if(m.kind==='audio'){g.fillStyle='#173a2a';g.fillRect(0,0,208,117);if(m.audio){const{peaks,n,mx}=m.audio;g.fillStyle='#5fd59a';for(let x=0;x<208;x++){const a=Math.floor(x/208*n),b=Math.max(a+1,Math.floor((x+1)/208*n));let pk=0;for(let i=a;i<b;i++)if(peaks[i]>pk)pk=peaks[i];const h=Math.max(1,pk/mx*90);g.fillRect(x,58-h/2,1,h)}}else{g.fillStyle='#5fd59a';g.font='600 15px Inter';g.textAlign='center';g.fillText('♪ музыка',104,64)}}}}
@@ -743,7 +806,8 @@ function rulLabel(s){const F=pfps,n=Math.round(s*F),fr=n%F;return fr?fr+'f':p2(M
 function hdTrack(tr){const vis=tr.type==='video';return`<div class="hd">${tr.main?'<small>основная</small>':''}${vis?`<button data-th="${tr.id}" title="${tr.hide?'Показать':'Скрыть'} дорожку">${ic(tr.hide?'eyeoff':'eye',15)}</button>`:ic('note',15)}<button data-tm="${tr.id}" class="${tr.mute?'on':''}" title="${tr.mute?'Включить':'Выключить'} звук дорожки">${ic(tr.mute?'sndoff':'snd',15)}</button><button data-tl="${tr.id}" class="${tr.lock?'on':''}" title="${tr.lock?'Разблокировать':'Заблокировать'} дорожку">${ic(tr.lock?'lock':'unlock',14)}</button></div>`}
 function clipHtml(c){const m=med(c.mid),D=cdur(c),sl=msel.has('c:'+c.id),prim=sel&&sel.k==='c'&&sel.id===c.id,miss=!m||m.missing;const badge=c.freeze?'стоп-кадр':c.curve?'кривая'+(c.cvn?' · '+c.cvn:''):c.speed!==1?(+c.speed.toFixed(2))+'x':'';let kd='';
  if(prim){const ts=new Set();for(const p of Object.keys(c.kf))for(const k of c.kf[p])ts.add(+k.t.toFixed(3));for(const s of ts)kd+=kdB(c,s)}
- return`<div class="cl k-${onATr(c)?'audio':m?m.kind:'x'}${sl?' sel':''}${trLocked(c)?' locked':''}${miss?' miss':''}${c.mute&&m&&m.kind!=='image'?' muted':''}" data-c="${c.id}" style="left:${c.start*pps}px;width:${Math.max(4,D*pps)}px"><canvas class="th"></canvas><canvas class="wv"></canvas><span class="cn">${esc(m?m.name:'?')}${miss?' · нет файла':''}<u>${fmtTC(D)}</u></span>${badge?`<i class="bd">${esc(badge)}</i>`:''}${kd}</div>`}
+ const label=esc(m?m.name:'Файл')+(miss?' · нет файла':'');
+ return`<div class="cl k-${onATr(c)?'audio':m?m.kind:'x'}${sl?' sel':''}${trLocked(c)?' locked':''}${miss?' miss':''}${c.mute&&m&&m.kind!=='image'?' muted':''}" data-c="${c.id}" title="${label}" style="left:${c.start*pps}px;width:${Math.max(4,D*pps)}px"><canvas class="th"></canvas><canvas class="wv"></canvas><span class="cn">${label}<u>${fmtTC(D)}</u></span>${badge?`<i class="bd">${esc(badge)}</i>`:''}${kd}</div>`}
 function kdB(o,s){const q=keysAtT(o,s)[0]||{},e=q.e||'smooth',isC=!!o.mid,st=isC?o.start:lSt(o);return`<b class="kd${e==='hold'?' kh':e==='lin'?' kl':''}${Math.abs(st+s-t)<KEPS?' on':''}" style="left:${Math.max(5,s*pps)}px" data-kt="${s}" title="Ключ ${fmtS(s)} · ${esc(EASEN[e]||'')} — тяни, чтобы сдвинуть; правый клик — кривая"></b>`}
 function lkdHtml(L){if(!L.kf)return'';const ts=new Set();for(const k in L.kf)for(const q of L.kf[k])ts.add(+q.t.toFixed(4));let h='';for(const s of ts)h+=kdB(L,s);return h}
 function tl(){syncSel();normRows(!(drag&&drag.k==='l'&&drag.mv));const PD=projDur(),w=Math.max((PD+8)*pps,tlEl.clientWidth-HD),F=pfps,ST=[1/F,2/F,5/F,10/F,.5,1,2,5,10,30,60],st=ST.find(x=>x*pps>=42)||60,dg=drag&&drag.k==='c'&&drag.mv&&drag.m==='m'?drag.tgt:null,ldg=drag&&drag.k==='l'&&drag.mv&&drag.m==='m'&&!drag.grp?drag.tr:null;
@@ -753,7 +817,7 @@ function tl(){syncSel();normRows(!(drag&&drag.k==='l'&&drag.mv));const PD=projDu
  const rows=[...new Set(layers.map(L=>L.row))].sort((a,b)=>b-a);
  if(layers.length)h+=`<div class="row nrow lnew${ldg==='new'?' tgt':''}" data-lr="new" title="Перетащи сюда эффект — он станет новым верхним рядом"><div class="hd"></div><div class="lane" style="width:${w}px"></div></div>`;
  for(const r of rows){const ls=layers.filter(L=>L.row===r),on=ls.some(L=>L.on);h+=`<div class="row lrow${ldg===r?' tgt':''}" data-lr="${r}"><div class="hd"><small>${rows.length>1?'ряд '+(r+1):''}</small><button data-eyer="${r}" title="${on?'Скрыть':'Показать'} эффекты ряда">${ic(on?'eye':'eyeoff',15)}</button></div><div class="lane" style="width:${w}px">`;
-  for(const L of ls){const i=layers.indexOf(L),f=FX[L.type],nm=L.type==='text'?'T  '+esc(L.p.text):L.type==='sxs'?esc(L.p.name||f.n):f.n,l0=lSt(L),ld=L.full?PD:L.dur;h+=`<div class="bar${msel.has('l:'+L.id)?' sel':''}${L.on?'':' off'}${drag&&drag.k==='l'&&drag.L===L&&drag.mv&&ldg!=null&&ldg!==r?' lift':''}" data-i="${i}" style="left:${l0*pps}px;width:${Math.max(8,ld*pps)}px;--c:${CAT[f.c][1]}"><span>${ic('fx',12)}${nm}</span>${ld*pps>String(nm).length*6.6+78?`<u>${Math.round(ld*pfps)}f</u>`:''}${lkdHtml(L)}</div>`}
+  for(const L of ls){const i=layers.indexOf(L),f=FX[L.type],nm=L.type==='text'?'T  '+L.p.text:L.type==='sxs'?L.p.name||f.n:f.n,l0=lSt(L),ld=L.full?PD:L.dur;h+=`<div class="bar${msel.has('l:'+L.id)?' sel':''}${L.on?'':' off'}${drag&&drag.k==='l'&&drag.L===L&&drag.mv&&ldg!=null&&ldg!==r?' lift':''}" data-i="${i}" title="${esc(nm)}" style="left:${l0*pps}px;width:${Math.max(8,ld*pps)}px;--c:${CAT[f.c][1]}"><span>${ic('fx',12)}${esc(nm)}</span>${ld*pps>String(nm).length*6.6+78?`<u>${Math.round(ld*pfps)}f</u>`:''}${lkdHtml(L)}</div>`}
   h+='</div></div>'}
  const lane=tr=>{const cs=clips.filter(c=>c.tr===tr.id);return`<div class="lane" style="width:${w}px">${cs.map(clipHtml).join('')}${tr.main&&!cs.length?'<span class="empty" style="top:22px">Перетащи сюда видео или фото из «Медиа»</span>':''}</div>`};
  h+=`<div class="row nrow${dg==='newv'?' tgt':''}" data-tr="newv"><div class="hd"></div><div class="lane" style="width:${w}px"></div></div>`;
@@ -1121,14 +1185,31 @@ function dupProj(id){if(id===projId)saveNow();const raw=localStorage.getItem(PKE
 function delProj(id){localStorage.removeItem(PKEY+id);writeIdx(readIdx().filter(x=>x.id!==id));if(id===projId){projId='';const rest=readIdx().sort((a,b)=>(b.updated||0)-(a.updated||0));if(rest.length&&loadProj(rest[0].id))afterLoad();else{resetState();projId=uid();pname=nextName();afterLoad();saveNow()}}toast('Проект удалён')}
 const fmtDate=ms=>{try{return new Date(ms).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}catch(e){return''}};
 function projectsUI(){saveNow();const idx=readIdx().sort((a,b)=>(b.updated||0)-(a.updated||0));
- modal('Проекты',`<div class="pgrid"><button class="pnew" data-pa="new"><span>+</span>Новый проект</button>${idx.map(p=>`<div class="pcard${p.id===projId?' cur':''}" data-pid="${esc(p.id)}" role="button" tabindex="0" title="Открыть проект"><div class="pth">${typeof p.thumb==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.thumb)?`<img src="${p.thumb}" alt="">`:''}</div><div class="pinfo"><b class="pn">${esc(p.name||'Проект')}</b><span class="mu">${esc(fmtDate(p.updated))} · ${fmtTC(+p.dur||0)}${p.id===projId?' · открыт':''}</span></div><div class="pact"><button data-pa="ren">Переименовать</button><button data-pa="dup">Копия</button><button data-pa="del" class="dan">Удалить</button></div></div>`).join('')}</div>`,[['Закрыть',closeM]],true)}
+ modal('Проекты',`<div class="pgrid"><button class="pnew" data-pa="new">Новый проект</button>${idx.map(p=>`<div class="pcard${p.id===projId?' cur':''}" data-pid="${esc(p.id)}"><div class="pth">${typeof p.thumb==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.thumb)?`<img src="${p.thumb}" alt="">`:''}</div><div class="pinfo"><button class="pn" data-pa="open" title="Открыть проект">${esc(p.name||'Проект')}</button><span class="mu">${esc(fmtDate(p.updated))} · ${fmtTC(+p.dur||0)}${p.id===projId?' · открыт':''}</span></div><div class="pact"><button data-pa="ren">Переименовать</button><button data-pa="dup">Копия</button><button data-pa="del" class="dan">Удалить</button></div></div>`).join('')}</div>`,[['Закрыть',closeM]],true)}
 $('#mb').addEventListener('click',e=>{const b=e.target.closest('[data-pa]'),card=e.target.closest('.pcard');if(e.target.closest('input'))return;
  if(b){const a=b.dataset.pa,id=card&&card.dataset.pid;if(a==='new'){closeM();newProject();return}
-  if(a==='ren'){const pn=card.querySelector('.pn'),inp=document.createElement('input');inp.type='text';inp.maxLength=60;inp.value=pn.textContent;pn.replaceWith(inp);inp.focus();inp.select();let fin=false;const done=()=>{if(fin)return;fin=true;renameProj(id,inp.value);setTimeout(projectsUI,0)};inp.addEventListener('keydown',ev=>{if(ev.key==='Enter')done();if(ev.key==='Escape'){fin=true;setTimeout(projectsUI,0)}});inp.addEventListener('blur',done,{once:true});return}
+  if(a==='ren'){
+   const name=card.querySelector('.pn');if(!name)return;
+   const input=document.createElement('input');input.type='text';input.maxLength=60;input.value=name.textContent;
+   input.setAttribute('aria-label','Название проекта');
+   name.replaceWith(input);input.focus();input.select();
+   const finish=(save,restoreFocus)=>{
+    if(!input.isConnected)return;
+    if(save){const value=input.value.trim()||'Проект';renameProj(id,value);name.textContent=value}
+    input.removeEventListener('blur',blur);
+    input.replaceWith(name);
+    if(restoreFocus)b.focus({preventScroll:true});
+   };
+   const blur=()=>finish(true,false);
+   input.addEventListener('blur',blur,{once:true});
+   input.addEventListener('keydown',event=>{
+    if(event.key!=='Enter'&&event.key!=='Escape')return;
+    event.preventDefault();finish(event.key==='Enter',true);
+   });return
+  }
   if(a==='dup'){dupProj(id);projectsUI();return}
   if(a==='del'){if(b.dataset.sure){delProj(id);projectsUI()}else{b.dataset.sure='1';b.textContent='Точно удалить?';setTimeout(()=>{if(b.isConnected){delete b.dataset.sure;b.textContent='Удалить'}},3000)}return}}
  if(card)openProj(card.dataset.pid)});
-$('#mb').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('.pcard'))openProj(e.target.dataset.pid)});
 
 // ===== Экспорт =====
 // Формат записи: H.264 в MP4 (профиль High; для 2K/4K — уровень 5.1/5.2), иначе WebM
@@ -1137,8 +1218,34 @@ const MT=pickMime(720);
 const EXP_RES=[['720','720p (HD)'],['1080','1080p (Full HD)'],['1440','1440p (2K)'],['2160','2160p (4K)']],EXP_BR=[['8000','8 000 кбит/с — лёгкий'],['14000','14 000 кбит/с — рекомендуемый'],['24000','24 000 кбит/с — высокий'],['44000','44 000 кбит/с — максимум для TikTok'],['60000','60 000 кбит/с — без сжатия на глаз'],['custom','Свой…']];
 let expCfg={q:'hq',res:'1080',fps:'30',kbps:'14000',custom:30000};try{Object.assign(expCfg,JSON.parse(localStorage.getItem('shaker:export')||'{}'))}catch(e){}
 let expPrevRes=0;
-function modal(h,b,acts,wide){$('.mcard').className='mcard'+(wide?' wide':'');$('#mh').textContent=h;$('#mb').innerHTML=b;$('#ma').innerHTML='';for(const[l,fn,cl]of acts){const x=document.createElement('button');x.textContent=l;if(cl)x.className=cl;x.onclick=fn;$('#ma').append(x)}$('#modal').hidden=false}
-const closeM=()=>{if(document.activeElement&&$('#modal').contains(document.activeElement))document.activeElement.blur();$('#modal').hidden=true;const v=$('#mb video');if(v)v.pause()};
+const editorModal=$('#modal'),editorWorkspace=$('.app');
+let modalOpener=null;
+function modal(h,b,acts,wide){
+ if(editorModal.hidden)modalOpener=document.activeElement;
+ hideMenu();
+ $('.mcard').classList.toggle('wide',!!wide);
+ $('#mh').textContent=h;
+ $('#mb').innerHTML=b;
+ $('#mb').scrollTop=0;
+ $('#ma').replaceChildren(...acts.map(([label,action,style])=>{
+  const button=document.createElement('button');
+  button.textContent=label;
+  if(style)button.className=style;
+  button.onclick=action;
+  return button;
+ }));
+ editorModal.hidden=false;
+ editorWorkspace.inert=true;
+ ($('#mb [autofocus]')||$('#mh')).focus({preventScroll:true});
+}
+function closeM(){
+ if(editorModal.hidden)return;
+ $('#mb video')?.pause();
+ editorModal.hidden=true;
+ editorWorkspace.inert=false;
+ if(modalOpener?.isConnected)modalOpener.focus({preventScroll:true});
+ modalOpener=null;
+}
 // WebView encoding remains available on systems without the native encoder.
 const CAN_LL=IS_APP&&!!(window.shaker&&window.shaker.wOpen)&&typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap!=='undefined';
 let nativeFormats;
@@ -1603,14 +1710,17 @@ const keyHint=id=>{const a=CORE.find(x=>x.id===id)||allActions().find(x=>x.id===
 function findAction(c){for(const a of allActions())if(!a.hidden&&bindsOf(a).includes(c))return a;return null}
 function runAction(id){const a=allActions().find(x=>x.id===id);if(a)a.run()}
 function assignKey(id,c){const acts=allActions();for(const a of acts)if(a.id!==id&&bindsOf(a).includes(c)){kmap[a.id]=bindsOf(a).filter(x=>x!==c);toast(`${pretty(c)} снята с «${a.name}»`)}const me=acts.find(x=>x.id===id);kmap[id]=[...bindsOf(me).filter(x=>x!==c),c].slice(-3);saveKeys();buildTbar()}
-function keysUI(){keyCap=null;modal('Горячие клавиши',`<input type="text" id="ksearch" placeholder="Поиск действия или эффекта…" aria-label="Поиск"><div class="klist" id="klist"></div><p class="hint" style="margin:10px 0 0">«Назначить» → нажми клавишу или сочетание с Ctrl / Shift / Alt. Esc — отмена. Если клавиша занята, она переедет сюда. Любой эффект, переход или пресет тоже можно повесить на клавишу.</p>`,[['Сбросить всё',()=>{kmap={};saveKeys();buildTbar();renderKeys();toast('Клавиши сброшены')}],['Готово',()=>{keyCap=null;closeM()},'acc']],true);renderKeys();$('#ksearch').oninput=renderKeys;setTimeout(()=>$('#ksearch').focus(),0)}
+function keysUI(){keyCap=null;modal('Горячие клавиши',`<input type="text" id="ksearch" placeholder="Поиск действия или эффекта…" aria-label="Поиск" autofocus><div class="klist" id="klist"></div><p class="hint" style="margin:10px 0 0">Нажми «Назначить» и введи сочетание. Esc отменяет назначение. Если сочетание уже используется, оно перейдёт к новому действию.</p>`,[['Сбросить всё',()=>{kmap={};saveKeys();buildTbar();renderKeys();toast('Клавиши сброшены')}],['Готово',()=>{keyCap=null;closeM()},'acc']],true);renderKeys();$('#ksearch').oninput=renderKeys}
 function renderKeys(){const box=$('#klist');if(!box)return;const q=(($('#ksearch')||{}).value||'').toLowerCase().trim();let h='',g='';for(const a of allActions()){if(a.hidden)continue;if(q&&!a.name.toLowerCase().includes(q))continue;if(a.grp!==g){g=a.grp;h+=`<h4>${esc(g)}</h4>`}const bs=bindsOf(a),cap=keyCap===a.id;h+=`<div class="krow${cap?' cap':''}"><span>${esc(a.name)}</span><span class="kb">${bs.map(c=>`<kbd>${esc(pretty(c))}<button data-kx="${esc(a.id)}" data-kc="${esc(c)}" aria-label="Убрать ${esc(pretty(c))}">×</button></kbd>`).join('')}${cap?'<em>Нажми клавишу…</em>':''}</span><button data-kadd="${esc(a.id)}">${cap?'Отмена':'Назначить'}</button></div>`}box.innerHTML=h||'<p class="mu">Ничего не найдено</p>'}
 $('#mb').addEventListener('click',e=>{const ad=e.target.closest('[data-kadd]');if(ad){keyCap=keyCap===ad.dataset.kadd?null:ad.dataset.kadd;renderKeys();return}const kx=e.target.closest('[data-kx]');if(kx){const id=kx.dataset.kx,a=allActions().find(x=>x.id===id);kmap[id]=bindsOf(a).filter(x=>x!==kx.dataset.kc);saveKeys();buildTbar();renderKeys()}});
 addEventListener('keydown',e=>{
  if(offx?.native&&e.code==='Escape'){e.preventDefault();offx.requestCancel();return}
  if(keyCap){e.preventDefault();e.stopPropagation();if(e.code==='Escape'){keyCap=null;renderKeys();return}const c=comboOf(e);if(!c)return;assignKey(keyCap,c);keyCap=null;renderKeys();return}
  if(!cmenu.hidden&&e.code==='Escape'){hideMenu();return}
- if(!$('#modal').hidden)return;
+ if(!editorModal.hidden){
+  if(e.code==='Escape'&&!e.defaultPrevented&&!exporting&&!offx){e.preventDefault();closeM()}
+  return;
+ }
  if(e.target.closest('input:not([type=range]):not([type=checkbox]),select,textarea'))return;
  const c=comboOf(e);if(!c)return;if(e.target.type==='range'&&/^(Arrow|Home|End|Page)/.test(e.code))return;
  const a=findAction(c);if(!a)return;e.preventDefault();a.run()});
